@@ -2,7 +2,6 @@ import React, { useMemo } from 'react';
 import { Sequence, AbsoluteFill, useCurrentFrame, staticFile } from 'remotion';
 import { SkeletonRenderer } from './components/SkeletonRenderer';
 import { AnimatedBackground } from './components/AnimatedBackground';
-import { KineticText } from './components/KineticText';
 
 /**
  * SignLLM-Style Video - Loads keypoints from JSON

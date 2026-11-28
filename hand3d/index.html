@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BISINDO Fingerspelling 3D</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #0a0a12;
+      color: #e8e8f0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      overflow: hidden;
+    }
+    #app { display: flex; flex-direction: column; height: 100%; }
+    #viewport { flex: 1; position: relative; min-height: 0; }
+    #viewport canvas { display: block; }
+    #hud {
+      position: absolute; top: 16px; left: 16px;
+      font-size: 12px; line-height: 1.6; color: #8a8aa0;
+      pointer-events: none;
+    }
+    #hud b { color: #00ff88; font-weight: 600; }
+    #hud .dim { color: #5a5a70; }
+    #controls {
+      display: flex; gap: 12px; align-items: center;
+      padding: 12px 16px;
+      background: #12121c;
+      border-top: 1px solid #23233a;
+      flex-wrap: wrap;
+    }
+    input[type="text"] {
+      background: #1a1a28; border: 1px solid #2e2e48; color: #e8e8f0;
+      padding: 8px 12px; border-radius: 6px; font: inherit; width: 240px;
+    }
+    input[type="text"]:focus { outline: none; border-color: #00ff88; }
+    button {
+      background: #1a1a28; border: 1px solid #2e2e48; color: #e8e8f0;
+      padding: 8px 16px; border-radius: 6px; font: inherit; cursor: pointer;
+    }
+    button:hover { border-color: #00ff88; color: #00ff88; }
+    button:active { transform: translateY(1px); }
+    label { font-size: 12px; color: #8a8aa0; display: flex; align-items: center; gap: 8px; }
+    input[type="range"] { width: 120px; accent-color: #00ff88; }
+    #status {
+      padding: 6px 16px 10px; font-size: 12px; color: #8a8aa0;
+      background: #12121c; min-height: 26px;
+    }
+    #status .warn { color: #ffc857; }
+    #status .err { color: #ff6b6b; }
+    #status .ok { color: #00ff88; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <div id="viewport">
+      <div id="hud">
+        <b>BISINDO</b> fingerspelling<br />
+        <span class="dim">huruf: <span id="hud-letter">—</span> · slot: <span id="hud-phase">—</span></span>
+      </div>
+    </div>
+    <div id="controls">
+      <input id="word" type="text" value="SAYA" placeholder="kata, mis. SAYA" />
+      <button id="play">Play</button>
+      <button id="pause">Pause</button>
+      <button id="stop">Stop</button>
+      <label>
+        kecepatan
+        <input id="speed" type="range" min="0.25" max="3" step="0.25" value="1" />
+        <span id="speed-val">1.0×</span>
+      </label>
+      <label style="gap:6px">
+        tampilan
+        <button data-mode="mesh" style="padding:6px 12px">Mesh</button>
+        <button data-mode="lines" style="padding:6px 12px">Skeleton</button>
+        <button data-mode="both" style="padding:6px 12px">Keduanya</button>
+      </label>
+    </div>
+    <div id="status">siap</div>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
