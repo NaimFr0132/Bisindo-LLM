@@ -1,0 +1,15 @@
+{
+  "name": "bisindo-3d-studio",
+  "private": true,
+  "version": "1.0.0",
+  "description": "BISINDO 3D Fingerspelling Studio (Frontend React+Three.js, Backend FastAPI, SignLLM, Remotion)",
+  "scripts": {
+    "dev": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "preview": "npm --prefix frontend run preview",
+    "backend": "py -3.11 scripts/run_backend.py",
+    "backend:reload": "py -3.11 scripts/run_backend.py --reload",
+    "install:frontend": "npm --prefix frontend install",
+    "install:renderer": "npm --prefix apps/renderer install"
+  }
+}

@@ -16,15 +16,35 @@ venv/
 dist/
 build/
 .cache/
+.vite/
 
 # Logs
 *.log
 
-# Generated output
-output/
+# Generated output (rekaman sesi, hasil ekspor, artefak sementara)
+storage/sessions/*
+storage/exports/*
+storage/temporary/*
+!storage/sessions/.gitkeep
+!storage/exports/.gitkeep
+!storage/temporary/.gitkeep
+
+# frontend — artefak uji & screenshot (kode sumber tetap di-track)
+frontend/*.png
+frontend/*.mp4
+frontend/.frames/
+
+# Model sumber Blender + backup: besar, bisa dibuat ulang lewat
+# assets/hand3d/source/export-glb-v2.py. Yang di-track adalah hasilnya:
+# assets/hand3d/models/hand.glb
+assets/hand3d/source/*.blend
+assets/hand3d/source/*.blend1
+assets/hand3d/source/backup-blend/
+assets/hand3d/models/hand.prev.glb
 
 # OS
 .DS_Store
 Thumbs.db
 
 Log kebutuhan.docx
+alur.txt

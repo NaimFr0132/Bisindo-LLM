@@ -1,0 +1,49 @@
+"""
+Konfigurasi path & konstanta bersama untuk backend BISINDO.
+
+Struktur repo yang diasumsikan:
+
+    BISINDO/
+      frontend/           frontend React + Three.js
+      backend/            FastAPI
+      apps/renderer/      Remotion renderer
+      engines/signllm/    pipeline keypoint MediaPipe
+      assets/hand3d/      model GLB + sumber Blender
+      storage/            sessions, exports, temporary
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+BACKEND_DIR = Path(__file__).resolve().parent
+BASE_DIR = BACKEND_DIR.parent
+
+APPS_DIR = BASE_DIR / "apps"
+FRONTEND_DIR = BASE_DIR / "frontend"
+WEB_DIR = FRONTEND_DIR
+RENDERER_DIR = APPS_DIR / "renderer"
+RENDERER_PUBLIC = RENDERER_DIR / "public"
+ROOT_JSX = RENDERER_DIR / "src" / "Root.jsx"
+
+SIGNLLM_DIR = BASE_DIR / "engines" / "signllm"
+SIGNLLM_SCRIPTS = SIGNLLM_DIR / "scripts"
+BUNDLE_PATH = SIGNLLM_DIR / "bisindo_keypoints_all.json"
+
+ASSETS_HAND3D = BASE_DIR / "assets" / "hand3d"
+HAND_MODEL_DIR = ASSETS_HAND3D / "models"
+
+STORAGE_DIR = BASE_DIR / "storage"
+SESSIONS_DIR = STORAGE_DIR / "sessions"
+EXPORTS_DIR = STORAGE_DIR / "exports"
+TEMP_DIR = STORAGE_DIR / "temporary"
+
+for _d in (SESSIONS_DIR, EXPORTS_DIR, TEMP_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+# Modul interpolasi tinggal di engines/signllm/scripts dengan nama berawalan angka,
+# jadi harus diimpor lewat import_module setelah folder dimasukkan ke sys.path.
+if str(SIGNLLM_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(SIGNLLM_SCRIPTS))
+
+INTERPOLATE_MODULE = "02_interpolate_hand_sequence"
