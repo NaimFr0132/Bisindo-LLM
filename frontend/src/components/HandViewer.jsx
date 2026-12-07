@@ -25,17 +25,21 @@ export default function HandViewer({
   displayMode,
   onTelemetry,
   onStatus,
+  onFrameCapture, // NEW: callback untuk capture frame
 }) {
   const [rigReady, setRigReady] = React.useState(false);
   const containerRef = useRef(null);
   const rigsRef = useRef({ right: null, left: null, ready: false });
+  const rendererRef = useRef(null); // NEW: ref ke renderer untuk capture
   const prevDepthRef = useRef({ right: 0, left: 0 });
   const displayModeRef = useRef(displayMode);
   const onTelemetryRef = useRef(onTelemetry);
   const onStatusRef = useRef(onStatus);
+  const onFrameCaptureRef = useRef(onFrameCapture); // NEW
   displayModeRef.current = displayMode;
   onTelemetryRef.current = onTelemetry;
   onStatusRef.current = onStatus;
+  onFrameCaptureRef.current = onFrameCapture; // NEW
 
   // Initialize Three.js scene + load 3D hand rigs once bundle is ready
   useEffect(() => {
@@ -53,6 +57,7 @@ export default function HandViewer({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     viewport.appendChild(renderer.domElement);
+    rendererRef.current = renderer; // NEW: Store renderer untuk capture
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color('#0a0a12');
@@ -141,21 +146,36 @@ export default function HandViewer({
       }
       if (disposed) return;
 
-      rigRight.group.visible = false;
-      rigLeft.group.visible = false;
+      // Set idle pose: open hands visible at start
+      rigRight.group.position.set(0.6, 0, 0);
+      rigRight.group.visible = true;
+      rigLeft.group.position.set(-0.6, 0, 0);
+      rigLeft.group.visible = true;
+
       scene.add(rigRight.group);
       scene.add(rigLeft.group);
       rigsRef.current = { right: rigRight, left: rigLeft, ready: true };
       setDisplayMode(rigRight, displayModeRef.current);
       setDisplayMode(rigLeft, displayModeRef.current);
       setRigReady(true);
-      onStatusRef.current?.('Rig 3D siap (21 landmark/tangan)', 'ok');
+      onStatusRef.current?.('Rig 3D siap — ketik kata untuk mulai', 'ok');
     })();
 
     function animate() {
       if (disposed) return;
       rafId = requestAnimationFrame(animate);
       renderer.render(scene, camera);
+      
+      // NEW: Capture frame jika callback tersedia
+      if (onFrameCaptureRef.current) {
+        try {
+          const canvas = renderer.domElement;
+          const dataUrl = canvas.toDataURL('image/png');
+          onFrameCaptureRef.current(dataUrl);
+        } catch (e) {
+          console.error('Frame capture failed:', e);
+        }
+      }
     }
     animate();
 

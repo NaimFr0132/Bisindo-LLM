@@ -76,13 +76,13 @@ export const RemotionRoot = () => {
       <Composition
         id="SignLLM"
         component={SignLLMVideo}
-        durationInFrames={562}
+        durationInFrames={402}
         fps={30}
         width={1920}
         height={1080}
         defaultProps={{
           word: 'HALLOSALAMATDATANG',
-          keypointsFile: 'keypoints_hallosalamatdatang.json',
+          keypointsFile: 'keypoints_20261207_104302_bdefhkopquxyz.json',
           backgroundType: 'gradient',
           backgroundColors: ['#0a0a0a', '#1a1a2e'],
           showTitle: true,

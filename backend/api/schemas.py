@@ -27,3 +27,10 @@ class ExportVideoRequest(BaseModel):
 class SessionSaveRequest(BaseModel):
     word: str = ""
     frames: list[dict[str, Any]]
+
+
+class CompileVideoRequest(BaseModel):
+    """Request untuk compile video dari captured frames (base64 PNG)."""
+    word: str = "SAYA"
+    frames: list[str]  # List of base64 data URLs
+    fps: int = 30

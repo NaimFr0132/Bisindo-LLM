@@ -117,3 +117,77 @@ async def export_video(
         "video_url": f"/storage/exports/{uid}.mp4",
         "keypoints_url": f"/storage/exports/{uid}_keypoints.json",
     }
+
+
+async def compile_from_frames(
+    word: str,
+    frames: list[str],
+    fps: int = 30,
+) -> dict[str, Any]:
+    """
+    Compile video dari captured frames (base64 PNG data URLs).
+    Menggunakan FFmpeg untuk compile image sequence jadi MP4.
+    """
+    import base64
+    from pathlib import Path
+    
+    if not frames:
+        raise ValueError("Tidak ada frame untuk dikompilasi")
+    
+    uid = make_uid(word)
+    
+    # Create temporary directory for frames
+    frames_dir = EXPORTS_DIR / f"temp_{uid}"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    
+    try:
+        # Decode base64 frames and save as PNG
+        for i, frame_data in enumerate(frames):
+            # Remove data URL prefix (data:image/png;base64,...)
+            if ',' in frame_data:
+                frame_data = frame_data.split(',', 1)[1]
+            
+            img_bytes = base64.b64decode(frame_data)
+            frame_path = frames_dir / f"frame_{i:05d}.png"
+            frame_path.write_bytes(img_bytes)
+        
+        # FFmpeg compile
+        output_mp4 = EXPORTS_DIR / f"{uid}.mp4"
+        
+        cmd = [
+            "ffmpeg",
+            "-y",  # Overwrite output
+            "-framerate", str(fps),
+            "-i", str(frames_dir / "frame_%05d.png"),
+            "-c:v", "libx264",
+            "-preset", "medium",
+            "-crf", "23",
+            "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            str(output_mp4),
+        ]
+        
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            cmd,
+            capture_output=True,
+            text=True,
+            shell=(sys.platform == "win32"),
+        )
+        
+        if proc.returncode != 0 or not output_mp4.exists():
+            tail = (proc.stderr or proc.stdout or "")[-1000:]
+            raise RuntimeError(f"FFmpeg compilation failed: {tail}")
+        
+        return {
+            "uid": uid,
+            "word": word,
+            "total_frames": len(frames),
+            "video_url": f"/storage/exports/{uid}.mp4",
+            "mp4_url": f"/storage/exports/{uid}.mp4",
+        }
+    
+    finally:
+        # Cleanup temporary frames
+        if frames_dir.exists():
+            shutil.rmtree(frames_dir)

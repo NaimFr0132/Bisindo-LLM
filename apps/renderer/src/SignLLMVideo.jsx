@@ -1,5 +1,5 @@
-import React, { useMemo } from 'react';
-import { Sequence, AbsoluteFill, useCurrentFrame, staticFile } from 'remotion';
+import React, { useState, useEffect } from 'react';
+import { Sequence, AbsoluteFill, useCurrentFrame, staticFile, continueRender, delayRender } from 'remotion';
 import { SkeletonRenderer } from './components/SkeletonRenderer';
 import { AnimatedBackground } from './components/AnimatedBackground';
 
@@ -12,16 +12,29 @@ export const SignLLMVideo = ({
   backgroundType = 'gradient',
   backgroundColors = ['#0a0a0a', '#1a1a2e'],
 }) => {
-  // Load keypoints data
-  const keypointsData = useMemo(() => {
-    try {
-      const data = require(`../public/${keypointsFile}`);
-      return data;
-    } catch (e) {
-      console.error('Failed to load keypoints:', e);
-      return null;
-    }
-  }, [keypointsFile]);
+  const [keypointsData, setKeypointsData] = useState(null);
+  const [handle] = useState(() => delayRender());
+
+  // Load keypoints data using staticFile + fetch
+  useEffect(() => {
+    const loadKeypoints = async () => {
+      try {
+        const url = staticFile(keypointsFile);
+        const response = await fetch(url);
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const data = await response.json();
+        setKeypointsData(data);
+        continueRender(handle);
+      } catch (e) {
+        console.error('Failed to load keypoints:', keypointsFile, e);
+        setKeypointsData(null);
+        continueRender(handle);
+      }
+    };
+    loadKeypoints();
+  }, [keypointsFile, handle]);
 
   if (!keypointsData) {
     return (

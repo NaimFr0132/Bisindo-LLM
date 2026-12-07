@@ -44,10 +44,6 @@ export default function App() {
   const recordingRef = useRef(false);
   recordingRef.current = recording;
 
-  // Video Exporter (Remotion)
-  const [exporting, setExporting] = useState(false);
-  const [exportedVideo, setExportedVideo] = useState(null);
-
   // LLM Settings (persisted in localStorage until deleted)
   const [llmSettings, setLlmSettings] = useState(() => loadLlmSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -134,6 +130,12 @@ export default function App() {
           setStreaming(false);
           setPaused(false);
           setStatusMsg(`Selesai memutar "${msg.word}"`, 'ok');
+          
+          // NEW: Trigger compile jika sedang export
+          if (capturingRef.current && capturedFramesRef.current.length > 0) {
+            setStatusMsg('Memproses captured frames...', 'warn');
+            capturingRef.current = false; // Stop capturing -> triggers compile useEffect
+          }
         } else if (msg.type === 'stopped') {
           setStreaming(false);
           setPaused(false);
@@ -323,34 +325,89 @@ export default function App() {
     URL.revokeObjectURL(url);
   };
 
-  // Video Exporter (Remotion MP4)
+  // Video Exporter - Auto capture dan compile
+  const [exporting, setExporting] = useState(false);
+  const [exportedVideo, setExportedVideo] = useState(null);
+  const [capturedFrames, setCapturedFrames] = useState([]);
+  const capturingRef = useRef(false);
+  const capturedFramesRef = useRef([]); // NEW: Ref untuk avoid re-render loop
+  
+  // Sync state ke ref
+  useEffect(() => {
+    capturedFramesRef.current = capturedFrames;
+  }, [capturedFrames]);
+  
+  // Frame capture callback
+  const handleFrameCapture = useCallback((dataUrl) => {
+    if (capturingRef.current) {
+      setCapturedFrames(prev => [...prev, dataUrl]);
+    }
+  }, []);
+
+  // Auto export: play animation + capture + compile
   const handleExportVideo = async () => {
     setExporting(true);
     setExportedVideo(null);
-    setStatusMsg('Merender video MP4 via Remotion...', 'warn');
+    setCapturedFrames([]);
+    capturingRef.current = true;
+    
+    const targetWord = word.trim() || 'SAYA';
+    setStatusMsg(`Memulai ekspor video untuk "${targetWord}"...`, 'warn');
+    
+    // Start streaming with capture enabled
+    const streamText = targetWord;
+    const sent = sendWs({
+      action: 'stream',
+      text: streamText,
+      hold_frames: 18,
+      transition_frames: 14,
+      mode: 'smooth',
+      speed: 1,
+      fps: 30,
+    });
+    
+    if (!sent) {
+      setStatusMsg('WebSocket offline, tidak bisa export', 'err');
+      setExporting(false);
+      capturingRef.current = false;
+      return;
+    }
+    
+    // Wait for streaming to complete, then compile
+    // Stream completion akan trigger di wsRef.onmessage type='done'
+  };
+  
+  // Handle stream done untuk compile video
+  const compileVideoFromCapture = useCallback(async () => {
+    if (!capturingRef.current || capturedFrames.length === 0) return;
+    
+    capturingRef.current = false;
+    setStatusMsg(`Kompilasi ${capturedFrames.length} frames...`, 'warn');
+    
     try {
-      const res = await fetch('/api/export-video', {
+      const res = await fetch('/api/compile-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: word.trim() || 'SAYA',
-          hold_frames: 18,
-          transition_frames: 14,
-          mode: 'smooth',
-          prefer_hand: 'Right',
-          frames: recordedFrames.length ? recordedFrames : null,
+          word: word.trim() || 'SAYA',
+          frames: capturedFrames,
+          fps: 30,
         }),
       });
+      
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || 'Gagal ekspor video');
+      if (!res.ok) throw new Error(data.detail || 'Gagal kompilasi video');
+      
       setExportedVideo(data);
       setStatusMsg(`Video MP4 siap: ${data.uid}.mp4`, 'ok');
+      setCapturedFrames([]);
     } catch (err) {
       setStatusMsg(`Ekspor gagal: ${err.message}`, 'err');
+      console.error('Export error:', err);
     } finally {
       setExporting(false);
     }
-  };
+  }, [capturedFrames, word]);
 
   // LLM Settings persistence
   const handleSaveSettings = (next) => {
@@ -372,8 +429,8 @@ export default function App() {
     <div id="app">
       <header className="topbar">
         <div className="brand">
-          <b>BISINDO 3D</b>
-          <span className="badge">React + Three.js · FastAPI WS · SignLLM · Remotion</span>
+          <b>ISYARA</b>
+          <span className="badge">AI-Powered BISINDO Sign Language Studio</span>
         </div>
         <div className="topbar-right">
           <span className={`pill ${wsConnected ? 'ok' : 'err'}`}>
@@ -396,6 +453,7 @@ export default function App() {
             displayMode={displayMode}
             onTelemetry={setTelemetry}
             onStatus={setStatusMsg}
+            onFrameCapture={exporting && capturingRef.current ? handleFrameCapture : null}
           />
           <div id="hud">
             <b>BISINDO</b> real-time 21-landmark rig<br />
@@ -501,14 +559,22 @@ export default function App() {
           </section>
 
           <section className="card">
-            <h4>Video Exporter (Remotion MP4)</h4>
+            <h4>Video Exporter (3D Mesh MP4)</h4>
+            {exporting && (
+              <div className="kv">
+                <span>Status</span>
+                <span className="rec-on">
+                  {capturingRef.current ? `Capturing... ${capturedFrames.length} frames` : 'Compiling...'}
+                </span>
+              </div>
+            )}
             <button
               type="button"
               className="primary full"
               disabled={exporting}
               onClick={handleExportVideo}
             >
-              {exporting ? 'Merender MP4...' : 'Export MP4'}
+              {exporting ? '⏳ Exporting...' : '🎥 Export MP4'}
             </button>
             {exportedVideo && (
               <div className="export-result">

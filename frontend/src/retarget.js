@@ -101,25 +101,110 @@ export function poseFromNormalized(pts) {
 }
 
 /**
+ * Hitung orientasi tangan dari keypoints (palm normal z-component).
+ * Negatif = menghadap kamera (depan), positif = membelakangi (belakang).
+ */
+function handOrientation(keypoints) {
+  if (!keypoints || keypoints.length < 21) return 0;
+  
+  const wrist = keypoints[WRIST];
+  const indexMcp = keypoints[INDEX_MCP];
+  const pinkyMcp = keypoints[PINKY_MCP];
+  
+  // Vector telapak
+  const v1 = [
+    indexMcp[0] - wrist[0],
+    indexMcp[1] - wrist[1],
+    indexMcp[2] - wrist[2]
+  ];
+  const v2 = [
+    pinkyMcp[0] - wrist[0],
+    pinkyMcp[1] - wrist[1],
+    pinkyMcp[2] - wrist[2]
+  ];
+  
+  // Cross product: normal telapak
+  const nx = v1[1] * v2[2] - v1[2] * v2[1];
+  const ny = v1[2] * v2[0] - v1[0] * v2[2];
+  const nz = v1[0] * v2[1] - v1[1] * v2[0];
+  
+  const mag = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  return mag > 1e-9 ? nz / mag : 0;
+}
+
+/**
+ * Score varian berdasarkan orientasi (prioritas menghadap depan).
+ * Return: skor lebih tinggi = lebih baik.
+ */
+function scoreVariantOrientation(variant) {
+  const hands = variant.hands || [];
+  if (!hands.length) return -999;
+  
+  let totalScore = 0;
+  let count = 0;
+  
+  for (const hand of hands) {
+    const zNormal = handOrientation(hand.keypoints);
+    // z_normal < -0.3: depan (skor tinggi)
+    // z_normal -0.3..0.3: samping (skor medium)
+    // z_normal > 0.3: belakang (skor rendah)
+    
+    if (zNormal < -0.3) {
+      totalScore += 10; // Depan: best
+    } else if (Math.abs(zNormal) < 0.3) {
+      totalScore += 5; // Samping: acceptable
+    } else {
+      totalScore += 0; // Belakang: worst
+    }
+    count++;
+  }
+  
+  return count > 0 ? totalScore / count : 0;
+}
+
+/**
  * Pilih satu set tangan terbaik untuk satu huruf dari bundle.
- * Prioritas: varian yang sudah punya kedua tangan (untuk huruf dua tangan),
- * lalu varian pertama yang punya tangan yang diminta.
+ * Prioritas:
+ * 1. Varian dengan kedua tangan (untuk huruf dua tangan)
+ * 2. Varian dengan orientasi terbaik (menghadap depan)
+ * 3. Fallback ke varian pertama
  */
 export function pickVariant(bundle, letter) {
   const entry = bundle?.letters?.[letter];
   if (!entry) return null;
 
   const variants = entry.variants || [];
+  if (!variants.length) return null;
+  
   const needsTwo = TWO_HAND_LETTERS.has(letter);
 
+  // Filter varian dengan dua tangan jika dibutuhkan
+  let candidates = variants;
   if (needsTwo) {
-    for (const v of variants) {
-      const hasR = (v.hands || []).some((h) => h.handedness === 'Right');
-      const hasL = (v.hands || []).some((h) => h.handedness === 'Left');
-      if (hasR && hasL) return v;
+    const twoHandVariants = variants.filter(v => {
+      const hands = v.hands || [];
+      const hasR = hands.some((h) => h.handedness === 'Right');
+      const hasL = hands.some((h) => h.handedness === 'Left');
+      return hasR && hasL;
+    });
+    if (twoHandVariants.length > 0) {
+      candidates = twoHandVariants;
     }
   }
-  return variants[0] || null;
+  
+  // Pilih varian dengan orientasi terbaik
+  let best = candidates[0];
+  let bestScore = scoreVariantOrientation(best);
+  
+  for (let i = 1; i < candidates.length; i++) {
+    const score = scoreVariantOrientation(candidates[i]);
+    if (score > bestScore) {
+      bestScore = score;
+      best = candidates[i];
+    }
+  }
+  
+  return best;
 }
 
 function handOf(variant, side) {

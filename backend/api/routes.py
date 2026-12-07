@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from api.schemas import ExportVideoRequest, PlanRequest, SessionSaveRequest
+from api.schemas import CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest
 from config import ROOT_JSX
 from services import exporter, planner
 from services.keypoints import TWO_HAND_LETTERS, available_letters
@@ -46,6 +46,21 @@ async def export_video(req: ExportVideoRequest):
             mode=req.mode,
             prefer_hand=req.prefer_hand,
             frames=req.frames,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.post("/compile-video")
+async def compile_video(req: CompileVideoRequest):
+    """Compile video dari captured frames (3D mesh renders)."""
+    try:
+        return await exporter.compile_from_frames(
+            req.word,
+            req.frames,
+            req.fps,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
