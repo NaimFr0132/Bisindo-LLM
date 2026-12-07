@@ -70,14 +70,13 @@ def _resolve_endpoint(provider: str, base_url: Optional[str]) -> tuple[str, str]
     default_url, default_model = DEFAULT_ENDPOINTS.get(
         (provider or "openai").lower(), DEFAULT_ENDPOINTS["openai"]
     )
-    url = (base_url or "").strip() or default_url
-    if url.endswith("/v1") or url.endswith("/openai"):
-        url = url.rstrip("/") + "/chat/completions"
+    url = ((base_url or "").strip() or default_url).rstrip("/")
+    if not url.endswith("/chat/completions"):
+        url = f"{url}/chat/completions"
     return url, default_model
 
 
-async def plan_gesture(
-    text: str,
+async def plan_gesture(    text: str,
     api_key: Optional[str] = None,
     provider: str = "openai",
     base_url: Optional[str] = None,

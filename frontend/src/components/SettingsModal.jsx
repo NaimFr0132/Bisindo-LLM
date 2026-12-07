@@ -18,13 +18,29 @@ export function loadLlmSettings() {
   }
 }
 
+const DEFAULT_BASE_URLS = {
+  openai: 'https://api.openai.com/v1',
+  groq: 'https://api.groq.com/openai/v1',
+  deepseek: 'https://api.deepseek.com',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta/openai',
+  anthropic: 'https://api.anthropic.com',
+  openrouter: 'https://openrouter.ai/api/v1',
+};
+
 export default function SettingsModal({ open, settings, onSave, onClear, onClose }) {
   const [provider, setProvider] = useState(settings.provider || 'openai');
   const [apiKey, setApiKey] = useState(settings.apiKey || '');
-  const [baseUrl, setBaseUrl] = useState(settings.baseUrl || '');
+  const [baseUrl, setBaseUrl] = useState(settings.baseUrl || DEFAULT_BASE_URLS.openai);
   const [model, setModel] = useState(settings.model || '');
+  const [validating, setValidating] = useState(false);
+  const [validationResult, setValidationResult] = useState(null);
 
   if (!open) return null;
+
+  const handleProviderChange = (newProvider) => {
+    setProvider(newProvider);
+    setBaseUrl(DEFAULT_BASE_URLS[newProvider] || '');
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -44,23 +60,79 @@ export default function SettingsModal({ open, settings, onSave, onClear, onClose
     onClear();
   };
 
+  const handleValidate = async () => {
+    if (!apiKey.trim()) {
+      setValidationResult({ valid: false, message: 'API key kosong' });
+      return;
+    }
+    if (!model.trim()) {
+      setValidationResult({ valid: false, message: 'Model wajib diisi' });
+      return;
+    }
+
+    setValidating(true);
+    setValidationResult(null);
+
+    try {
+      const res = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: 'test',
+          api_key: apiKey.trim(),
+          provider: provider,
+          base_url: baseUrl.trim(),
+          model: model.trim(),
+        }),
+      });
+
+      const data = await res.json();
+
+      if (res.ok && !data.error && (data.response || data.action)) {
+        setValidationResult({ valid: true, message: 'API key valid dan terhubung' });
+      } else {
+        setValidationResult({ 
+          valid: false, 
+          message: data.response || data.detail || 'API key tidak dapat terhubung' 
+        });
+      }
+    } catch (err) {
+      setValidationResult({ valid: false, message: `Koneksi gagal: ${err.message}` });
+    } finally {
+      setValidating(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <form className="modal" onClick={(e) => e.stopPropagation()} onSubmit={handleSubmit}>
-        <h3>Pengaturan API Key LLM (SignLLM Planner)</h3>
-        <div className="muted" style={{ fontSize: 11, lineHeight: 1.5 }}>
-          API key disimpan di browser (localStorage) dan tidak akan hilang selama tidak dihapus.
-          Dipakai untuk perencanaan gestur (koreksi ejaan, jeda antar kata, durasi huruf).
-        </div>
+        <h3>Pengaturan API</h3>
+        <p className="muted">
+          Konfigurasi koneksi ke LLM provider pilihan Anda.
+          Semua field wajib diisi kecuali Base URL (sudah ada default).
+        </p>
 
         <label className="field">
           <span>Provider</span>
-          <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+          <select value={provider} onChange={(e) => handleProviderChange(e.target.value)}>
             <option value="openai">OpenAI</option>
+            <option value="groq">Groq</option>
             <option value="deepseek">DeepSeek</option>
-            <option value="gemini">Gemini (OpenAI-compat)</option>
-            <option value="custom">Custom / Lokal</option>
+            <option value="gemini">Gemini</option>
+            <option value="anthropic">Anthropic</option>
+            <option value="openrouter">OpenRouter</option>
           </select>
+        </label>
+
+        <label className="field">
+          <span>Model</span>
+          <input
+            type="text"
+            value={model}
+            onChange={(e) => setModel(e.target.value)}
+            placeholder="gpt-4o-mini"
+            required
+          />
         </label>
 
         <label className="field">
@@ -69,37 +141,42 @@ export default function SettingsModal({ open, settings, onSave, onClear, onClose
             type="password"
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder="sk-..."
+            placeholder="Paste API key di sini..."
             autoComplete="off"
+            required
           />
         </label>
 
         <label className="field">
-          <span>Model (opsional)</span>
-          <input
-            type="text"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder="gpt-4o-mini / deepseek-chat / gemini-2.0-flash"
-          />
-        </label>
-
-        <label className="field">
-          <span>Base URL (opsional, untuk custom/lokal)</span>
+          <span>Base URL (opsional)</span>
           <input
             type="text"
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://api.openai.com/v1/chat/completions"
+            placeholder="Default sesuai provider"
           />
         </label>
 
+        {validationResult && (
+          <div
+            style={{
+              padding: '0.75rem 1rem',
+              borderRadius: 'var(--r-control)',
+              background: validationResult.valid ? '#F2F8EA' : '#F8ECEC',
+              color: validationResult.valid ? '#4A7B00' : '#B93535',
+              fontSize: '0.8125rem',
+            }}
+          >
+            {validationResult.message}
+          </div>
+        )}
+
         <div className="modal-actions">
-          <button type="button" className="danger" onClick={handleDelete}>
-            Hapus API Key
+          <button type="button" onClick={handleValidate} disabled={validating || !apiKey.trim() || !model.trim()}>
+            {validating ? 'Memeriksa...' : 'Uji API'}
           </button>
-          <button type="button" onClick={onClose}>
-            Batal
+          <button type="button" className="danger" onClick={handleDelete}>
+            Hapus
           </button>
           <button type="submit" className="active">
             Simpan

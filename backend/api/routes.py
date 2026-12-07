@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from api.schemas import CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest
+from api.schemas import ChatRequest, CompileVideoAutoRequest, CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest
 from config import ROOT_JSX
 from services import exporter, planner
+from services.chat import chat_with_llm
 from services.keypoints import TWO_HAND_LETTERS, available_letters
 from sessions import store as session_store
 
@@ -29,6 +30,21 @@ async def plan_gesture(req: PlanRequest):
         raise HTTPException(status_code=400, detail="Teks tidak boleh kosong")
     return await planner.plan_gesture(
         req.text,
+        api_key=req.api_key,
+        provider=req.provider,
+        base_url=req.base_url,
+        model=req.model,
+    )
+
+
+@router.post("/chat")
+async def chat(req: ChatRequest):
+    """Chat endpoint dengan deteksi intent untuk generate video atau chat biasa."""
+    if not req.message.strip():
+        raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong")
+    
+    return await chat_with_llm(
+        req.message,
         api_key=req.api_key,
         provider=req.provider,
         base_url=req.base_url,
@@ -62,6 +78,42 @@ async def compile_video(req: CompileVideoRequest):
             req.frames,
             req.fps,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.post("/compile-video-auto")
+async def compile_video_auto(req: CompileVideoAutoRequest):
+    """Auto-generate video dari text (untuk chat interface). Tidak perlu capture frame manual."""
+    try:
+        # Build frames from text
+        from services.keypoints import build_frames_from_text
+        
+        clean, frames, meta = build_frames_from_text(
+            req.text,
+            hold_frames=18,
+            transition_frames=14,
+            mode='smooth',
+        )
+        
+        if not frames:
+            raise ValueError("Tidak ada huruf A-Z yang bisa dibuat videonya")
+        
+        # Return frames data (frontend akan render di viewer modal)
+        import uuid
+        from datetime import datetime
+        
+        uid = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + clean[:16]
+        
+        return {
+            "uid": uid,
+            "word": clean,
+            "total_frames": len(frames),
+            "frames": frames,
+            "video_url": None,  # Video belum di-compile, akan di-compile saat export
+        }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:
