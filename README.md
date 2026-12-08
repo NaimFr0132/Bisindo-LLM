@@ -1,135 +1,187 @@
-# BISINDO 3D Studio
+# ISYARA — Studio Bahasa Isyarat BISINDO
 
-Fingerspelling BISINDO (A–Z) real-time: frontend React + Three.js menampilkan
-avatar tangan 3D dua sisi, backend FastAPI menyediakan pipeline, perencana gestur
-LLM opsional, dan ekspor MP4 lewat Remotion.
+Aplikasi chat yang mengubah teks bahasa Indonesia menjadi video **fingerspelling BISINDO**
+(abjad A–Z) dengan avatar tangan 3D. Pengguna mengetik, misalnya *"buatkan video hallo
+selamat datang"*, lalu balasannya muncul di chat sebagai kartu video yang bisa diputar
+di tempat atau diunduh sebagai MP4.
 
-Proyek ini **fingerspelling** — mengeja huruf satu per satu. Dataset tidak berisi
-isyarat kata utuh.
+Ini **fingerspelling**: kata dieja huruf demi huruf. Dataset tidak berisi isyarat kata utuh.
+
+## Cara kerja
+
+1. **Chat.** Pesan dikirim ke `POST /api/chat` bersama API key LLM dari Pengaturan.
+   Key hanya dikirim ke satu penyedia, tidak disimpan di server.
+2. **LLM sebagai orkestrator.** LLM memperbaiki typo, memecah teks menjadi kata dan
+   huruf A–Z, lalu menentukan durasi tiap huruf (`hold_ms`), jeda antarkata (`pause_ms`),
+   dan durasi transisi (`transition_ms`). Balasannya berupa JSON (lihat `SYSTEM_PROMPT`
+   di `backend/services/chat.py`).
+3. **Validasi ketat.** `backend/services/plan.py` memeriksa JSON itu. Huruf di luar A–Z,
+   angka di luar rentang, atau format rusak membuat permintaan **gagal**, dan pengguna
+   diberi tahu di chat. Tidak ada rencana pengganti yang diam-diam dipakai.
+4. **Keypoint.** Setiap huruf dipetakan ke 21 titik tangan MediaPipe dari dataset foto.
+   Dipilih varian yang paling menghadap ke depan, termasuk varian hasil belajar
+   (lihat di bawah). Transisi antarhuruf dibuat dengan interpolasi.
+5. **Render 3D.** Remotion (`apps/renderer`, komposisi `Isyara3D`) merender avatar
+   tangan 3D dengan panggung yang sama dengan viewer browser (`frontend/src/stage.js`).
+   Kamera dari depan dibingkai ke seluruh gerakan, jadi tangan selalu terlihat utuh.
+6. **Hasil.** MP4 disimpan di `storage/exports/` dan muncul sebagai pesan video di chat.
+
+Setiap permintaan dicatat di pesan balasan (`log`): teks asli, respons mentah LLM,
+rencana hasil parsing, penyedia dan model, varian dataset per huruf beserta skor
+hadapnya, lokasi file video, dan status/error. Percakapan disimpan di
+`storage/conversations/`, sehingga video lama bisa dibuka lagi dari **Riwayat** tanpa
+membuat ulang.
 
 ## Struktur
 
 ```text
 BISINDO/
-├── frontend/                 # frontend React + Three.js (Vite)
-│   ├── public/               # bundle keypoint A-Z + hand.glb
-│   ├── src/                  # App, HandViewer, retarget, hand-model, player
-│   ├── scripts/              # validate-glb.mjs
-│   └── package.json
-├── backend/
-│   ├── app.py                # entry point FastAPI
+├── frontend/                 # halaman chat (React + Vite)
+│   └── src/
+│       ├── AppChat.jsx       # halaman utama: chat, riwayat, kartu video, mode gelap
+│       ├── stage.js          # panggung 3D bersama (viewer browser + video Remotion)
+│       ├── retarget.js       # keypoint → rotasi tulang
+│       ├── glb-hand.js       # rig dari assets/hand3d/models/hand.glb
+│       └── App.jsx           # studio 3D lama (lihat "Studio lama")
+├── backend/                  # FastAPI
+│   ├── app.py                # entry point
 │   ├── config.py             # semua path repo
-│   ├── api/                  # routes.py, ws.py, schemas.py
-│   ├── services/             # keypoints.py, planner.py, exporter.py
-│   ├── sessions/             # store.py (Session Recorder)
-│   └── requirements.txt
-├── engines/
-│   └── signllm/              # pipeline MediaPipe
-│       ├── keypoints/        # {A..Z}/*.npy
-│       ├── scripts/          # ekstraksi, interpolasi, ekspor bundle
-│       ├── videos/
-│       ├── bisindo_keypoints_all.json
-│       ├── hand_landmarker.task
-│       ├── make_video.py
-│       └── pipeline.py       # legacy
-├── assets/
-│   └── hand3d/
-│       ├── models/hand.glb   # model yang dipakai frontend
-│       └── source/           # .blend, skrip ekspor Blender
-├── storage/
-│   ├── sessions/             # rekaman gerakan (JSON)
-│   ├── exports/              # hasil MP4 + keypoints
-│   └── temporary/
-├── docs/                     # catatan desain & rencana
-├── scripts/
-├── .gitignore
-└── README.md
+│   ├── api/                  # routes.py, schemas.py, ws.py
+│   ├── services/
+│   │   ├── assistant.py      # alur satu pesan chat (LLM → validasi → video → log)
+│   │   ├── chat.py           # panggilan LLM + prompt orkestrator
+│   │   ├── plan.py           # validasi balasan LLM
+│   │   ├── keypoints.py      # bundle + memori → frame
+│   │   ├── exporter.py       # render Remotion
+│   │   └── conversations.py  # riwayat chat
+│   └── tests/                # unittest
+├── apps/renderer/            # Remotion (komposisi Isyara3D + komposisi lama)
+├── engines/signllm/          # pipeline MediaPipe
+│   ├── bisindo_keypoints_all.json   # keypoint A–Z dari dataset
+│   ├── hand_landmarker.task         # model MediaPipe
+│   └── scripts/              # ekstraksi, interpolasi, learn_letters.py
+├── assets/hand3d/models/hand.glb    # model tangan 3D
+└── storage/
+    ├── memory/               # hasil belajar pose (di-track git)
+    ├── conversations/        # riwayat chat (tidak di-track)
+    ├── exports/              # video MP4 (tidak di-track)
+    └── temporary/
+```
+
+## Instalasi
+
+Butuh **Python 3.11** dan **Node.js**.
+
+```bash
+# backend
+py -3.11 -m pip install -r backend/requirements.txt
+
+# frontend & renderer (keduanya wajib: renderer memakai modul 3D dari frontend)
+npm --prefix frontend install
+npm --prefix apps/renderer install
+```
+
+### Dataset foto
+
+Dataset foto tidak ada di repo karena ukurannya 1,4 GB. Dataset hanya dibutuhkan untuk
+**belajar pose baru**. Membuat video tetap bisa tanpa dataset, karena keypoint sudah ada
+di `bisindo_keypoints_all.json` dan `storage/memory/`.
+
+Taruh dataset *BISINDO Indonesian Sign Language Alphabet Image Data* dengan susunan:
+
+```text
+apps/renderer/public/bisindo/images/
+├── train/A/*.jpg … train/Z/*.jpg
+└── val/A/*.jpg   … val/Z/*.jpg
 ```
 
 ## Menjalankan
 
-Butuh Python 3.11 (numpy, mediapipe, fastapi, uvicorn) dan Node.js.
-
 ```bash
-# 1. dependensi backend
-py -3.11 -m pip install -r backend/requirements.txt
+# terminal 1: backend (dari root repo)
+npm run backend              # = py -3.11 scripts/run_backend.py → http://127.0.0.1:8000
 
-# 2. dependensi frontend & renderer
-cd frontend && npm install && cd ..
-cd apps/renderer && npm install && cd ../..
-
-# 3. backend (dari root repo)
-py -3.11 -m uvicorn backend.app:app --host 127.0.0.1 --port 8000
-# atau
-cd scripts && py -3.11 run_backend.py && cd ..
-
-# 4. frontend (terminal lain)
-npm run dev    # dari root repo, jalankan frontend
+# terminal 2: frontend
+npm run dev                  # http://localhost:5173
 ```
 
-Vite meneruskan `/api`, `/ws`, `/assets`, dan `/storage` ke backend di `:8000`.
-Untuk satu origin saja: `npm run build` dari root, lalu buka `http://127.0.0.1:8000/`.
+Vite meneruskan `/api`, `/assets`, dan `/storage` ke backend. Untuk satu alamat saja:
+jalankan `npm run build`, lalu buka `http://127.0.0.1:8000/`.
 
-## Fitur frontend
+Buka **Pengaturan**, pilih penyedia (OpenAI, Gemini, Groq, DeepSeek, Anthropic, atau
+OpenRouter), isi model dan API key, lalu tekan **Uji API**. Key disimpan di
+`localStorage` browser sampai dihapus.
 
-| Panel | Isi |
-|---|---|
-| Hand Viewer | model 3D kedua tangan (GLB dari `assets/hand3d/models/hand.glb`, fallback kapsul) |
-| Hand Rig | 21 landmark per tangan — gerakan jari, posisi telapak, rotasi wrist |
-| Motion Controller | Play / Pause / Stop, kecepatan 0,25×–3×, mode Mesh / Skeleton / Keduanya |
-| Depth Monitor | nilai Z per tangan + arah maju / mundur / stabil |
-| Hand State | deteksi satu atau dua tangan, sudut rotasi wrist, sinkronisasi L/R |
-| Session Recorder | rekam urutan frame, replay, simpan JSON |
-| Video Exporter | render MP4 lewat Remotion |
-| Pengaturan | API key LLM + provider + model, disimpan di `localStorage` sampai dihapus |
+Contoh pesan:
+
+- `buatkan video hallo selamat datang` menghasilkan video
+- `apa itu BISINDO?` menghasilkan jawaban biasa
+- `pelajari huruf G W` mencari pose yang lebih baik dari dataset foto
+
+## Belajar pose dari dataset foto
+
+Jika ada huruf yang tangannya belum menghadap ke depan, balasan video menyebutkannya
+dan menyarankan "pelajari huruf …". Proses ini juga bisa dijalankan manual:
+
+```bash
+cd engines/signllm/scripts
+py -3.11 learn_letters.py F N Y        # atau --all
+```
+
+Skrip mengekstrak keypoint dari foto dengan MediaPipe dan menilai arah hadap telapak
+(10 = depan, 5 = samping, 0 = belakang). Varian terbaik disimpan ke
+`storage/memory/learned_variants.json`, beserta catatan eksperimen dan daftar foto yang
+sudah dicoba, jadi percobaan berikutnya lanjut ke foto baru. Memori ini dipakai di
+setiap render dan **tidak terikat API key**, sehingga tetap berlaku ketika LLM atau key
+diganti.
 
 ## API
 
 | Endpoint | Fungsi |
 |---|---|
-| `GET /api/health` | status bundle, huruf tersedia, kesiapan renderer |
-| `POST /api/plan` | perencana gestur LLM (fallback deterministik tanpa key) |
-| `WS /ws/keypoints` | stream frame 21 landmark (`stream`/`pause`/`resume`/`speed`/`stop`) |
-| `POST /api/export-video` | render MP4 ke `storage/exports/` |
-| `GET/POST /api/sessions` | daftar & simpan rekaman sesi |
-| `GET /api/sessions/{uid}` | muat satu rekaman |
+| `POST /api/chat` | pesan chat → jawaban, video MP4, atau belajar huruf; disimpan ke percakapan |
+| `POST /api/validate-key` | uji koneksi LLM tanpa membuat percakapan |
+| `GET /api/conversations` | daftar percakapan (Riwayat) |
+| `GET /api/conversations/{id}` | isi satu percakapan beserta log dan video |
+| `GET /api/health` | status bundle dan huruf yang tersedia |
 
-Contoh perencanaan gestur:
+Endpoint studio lama: `POST /api/plan`, `WS /ws/keypoints`, `POST /api/export-video`,
+`POST /api/compile-video`, `GET/POST /api/sessions`.
+
+## Tes
 
 ```bash
-curl -X POST http://127.0.0.1:8000/api/plan \
-  -H "Content-Type: application/json" \
-  -d '{"text":"hallo selamat datang"}'
+py -3.11 -m unittest discover -s backend/tests   # validasi rencana, frame, memori, riwayat
+node frontend/test-all.mjs                       # pose 3D A–Z
 ```
 
-Tanpa `api_key`, hasilnya rencana deterministik (ejaan dirapikan, jeda 400 ms
-antar kata). Dengan key, LLM hanya mengoreksi ejaan, memecah kata, dan mengatur
-durasi — **pose tetap berasal dari dataset MediaPipe**.
+## Aturan dua tangan
 
-## CLI tanpa web
+Huruf dua tangan: `A B D F G H K M N P Q S T W X Y` (`TWO_HAND_LETTERS` di
+`engines/signllm/scripts/02_interpolate_hand_sequence.py`). Setiap frame memuat
+`right_hand` dan `left_hand`. Tangan yang tidak dipakai bernilai `null`, dan tangan
+yang hadir selalu 21 titik.
+
+## Batasan
+
+- Hanya A–Z. Angka ditulis LLM sebagai kata, tanda baca dibuang.
+- Fingerspelling, bukan isyarat kata.
+- Huruf A, G, dan W belum punya foto yang sepenuhnya menghadap depan di dataset.
+- Skor arah hadap tidak membedakan tangan kiri dan kanan, jadi varian dari foto yang
+  dicerminkan (`flip*`) sering terpilih. Periksa hasilnya secara visual.
+- Render memakan ±35 detik untuk video 19 detik, dan hanya satu render berjalan dalam
+  satu waktu.
+
+## Studio lama
+
+`frontend/src/App.jsx` adalah studio 3D sebelumnya: panel rig, depth monitor, perekam
+sesi, dan stream WebSocket. Halaman ini tidak dimuat lagi. Untuk membukanya, ganti
+import di `frontend/src/main.jsx` dari `AppChat` ke `App`. CLI tanpa web juga masih ada:
 
 ```bash
 cd engines/signllm
 py -3.11 make_video.py "hallo selamat datang"
 ```
 
-Hasil: `storage/exports/{YYYYMMDD_HHMMSS_KATA}.mp4` dan `..._keypoints.json`.
-
-## Aturan dua tangan
-
-Huruf yang butuh kedua tangan: `A B D F G H K M N P Q S T W X Y`
-(`TWO_HAND_LETTERS` di `engines/signllm/scripts/02_interpolate_hand_sequence.py`).
-Setiap frame memuat `right_hand` dan `left_hand`; tangan yang tidak dipakai bernilai
-`null` dan selalu 21 titik untuk tangan yang hadir.
-
-## Batasan
-
-- Hanya A–Z. Angka, tanda baca, dan spasi dibuang saat membentuk frame.
-- Fingerspelling, bukan isyarat kata.
-- Satu varian per huruf dari beberapa varian di bundle.
-- LLM opsional dan hanya untuk perencanaan, bukan pembentukan pose.
-
-## Legacy
-
-`engines/signllm/pipeline.py` dan `README.md` di dalamnya masih menyebut jalur
-DWPose/torch. Jalur yang dipakai: `make_video.py` + `scripts/02_interpolate_hand_sequence.py`.
+`engines/signllm/pipeline.py` dan `engines/signllm/README.md` adalah jalur DWPose/torch
+yang lebih lama lagi dan tidak dipakai.

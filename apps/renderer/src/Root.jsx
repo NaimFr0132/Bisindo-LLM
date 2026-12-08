@@ -5,10 +5,22 @@ import { VideoWithoutDataset } from './VideoWithoutDataset';
 import { EnhancedVideo } from './EnhancedVideo';
 import { TikTokStyleVideo } from './TikTokStyleVideo';
 import { SignLLMVideo } from './SignLLMVideo';
+import { Isyara3D } from './Isyara3D';
 
 export const RemotionRoot = () => {
   return (
     <>
+      {/* Video chat ISYARA: frame dikirim lewat --props, durasi = jumlah frame. */}
+      <Composition
+        id="Isyara3D"
+        component={Isyara3D}
+        durationInFrames={1}
+        fps={30}
+        width={1280}
+        height={720}
+        defaultProps={{ frames: [] }}
+        calculateMetadata={({ props }) => ({ durationInFrames: Math.max(1, props.frames.length) })}
+      />
       <Composition
         id="WithDataset"
         component={VideoWithDataset}

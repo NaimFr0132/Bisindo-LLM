@@ -1,51 +1,61 @@
-# Dependencies
+# --- Dependensi & build -------------------------------------------------
 node_modules/
-
-# Python
-__pycache__/
-*.pyc
-.venv/
-venv/
-
-# Environment
-.env
-.env.*
-
-# Build and cache
-.next/
 dist/
 build/
 .cache/
 .vite/
+.next/
 
-# Logs
+# --- Python ---------------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.tmp
+
+# --- Rahasia & lingkungan lokal -------------------------------------------
+.env
+.env.*
+.claude/settings.local.json
+.vscode/
+.idea/
 *.log
+.DS_Store
+Thumbs.db
 
-# Generated output (rekaman sesi, hasil ekspor, artefak sementara)
+# --- Catatan pribadi ------------------------------------------------------
+Log kebutuhan.docx
+alur.txt
+
+# --- Data runtime (dibuat saat aplikasi jalan) ----------------------------
+# storage/memory/ (hasil belajar pose) SENGAJA tetap di-track.
 storage/sessions/*
 storage/exports/*
 storage/temporary/*
 !storage/sessions/.gitkeep
 !storage/exports/.gitkeep
 !storage/temporary/.gitkeep
+# Riwayat chat berisi data pengguna.
+storage/conversations/
 
-# frontend — artefak uji & screenshot (kode sumber tetap di-track)
+# --- Dataset foto (1,4 GB) & salinannya -----------------------------------
+# Unduh/taruh sendiri, lihat README bagian "Dataset foto".
+apps/renderer/public/bisindo/
+# Salinan dataset buatan apps/renderer/scripts/prepare-multiframe.js
+apps/renderer/public/multi/
+
+# --- Hasil render Remotion & preview --------------------------------------
+apps/renderer/public/*.mp4
+apps/renderer/public/*.png
+apps/renderer/public/keypoints_*.json
+engines/signllm/videos/
 frontend/*.png
 frontend/*.mp4
 frontend/.frames/
 
-# Model sumber Blender + backup: besar, bisa dibuat ulang lewat
-# assets/hand3d/source/export-glb-v2.py. Yang di-track adalah hasilnya:
-# assets/hand3d/models/hand.glb
+# --- Model 3D sumber (besar, bisa dibuat ulang) ---------------------------
+# Yang di-track hanya hasilnya: assets/hand3d/models/hand.glb
 assets/hand3d/source/*.blend
 assets/hand3d/source/*.blend1
 assets/hand3d/source/backup-blend/
 assets/hand3d/models/hand.prev.glb
-"D:\SEMPRO\BISINDO\apps\renderer\public\bisindo"
-
-# OS
-.DS_Store
-Thumbs.db
-
-Log kebutuhan.docx
-alur.txt

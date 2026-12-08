@@ -74,11 +74,10 @@ export default function SettingsModal({ open, settings, onSave, onClear, onClose
     setValidationResult(null);
 
     try {
-      const res = await fetch('/api/chat', {
+      const res = await fetch('/api/validate-key', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          message: 'test',
           api_key: apiKey.trim(),
           provider: provider,
           base_url: baseUrl.trim(),
@@ -88,12 +87,12 @@ export default function SettingsModal({ open, settings, onSave, onClear, onClose
 
       const data = await res.json();
 
-      if (res.ok && !data.error && (data.response || data.action)) {
-        setValidationResult({ valid: true, message: 'API key valid dan terhubung' });
+      if (res.ok && data.ok) {
+        setValidationResult({ valid: true, message: `Terhubung ke ${data.provider} (${data.model})` });
       } else {
-        setValidationResult({ 
-          valid: false, 
-          message: data.response || data.detail || 'API key tidak dapat terhubung' 
+        setValidationResult({
+          valid: false,
+          message: data.error || data.detail || 'API key tidak dapat terhubung',
         });
       }
     } catch (err) {

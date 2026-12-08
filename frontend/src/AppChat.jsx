@@ -1,48 +1,81 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import SettingsModal, { loadLlmSettings, STORAGE_KEY } from './components/SettingsModal.jsx';
-import VideoViewerModal from './components/VideoViewerModal.jsx';
 import './chat.css';
 
 const EXAMPLES = [
-  'Buatkan video untuk kata HALO',
+  'Buatkan video hallo selamat datang',
   'Apa itu BISINDO?',
   'Buatkan video SAYA',
 ];
 
+const THEME_KEY = 'isyara_theme';
+
+function initialTheme() {
+  const saved = localStorage.getItem(THEME_KEY);
+  if (saved === 'dark' || saved === 'light') return saved;
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
 const EMPTY_SETTINGS = { provider: 'gemini', apiKey: '', baseUrl: '', model: '' };
+
+async function getJson(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join('; ') : data.detail;
+    throw new Error(detail || `Permintaan gagal (HTTP ${res.status})`);
+  }
+  return data;
+}
+
+/** Pesan lokal yang tidak disimpan di backend (mis. error jaringan). */
+function localMessage(role, content) {
+  return { id: `local-${Date.now()}-${Math.random()}`, role, content, created_at: new Date().toISOString() };
+}
+
+function VideoCard({ video }) {
+  return (
+    <div className="message-video">
+      <video src={video.url} controls preload="metadata" playsInline aria-label={`Video isyara ${video.word}`} />
+      <div className="video-bar">
+        <span className="video-meta">
+          <span className="video-word">{video.word}</span>
+          <span className="video-facts">
+            {video.seconds} detik · {video.frames} frame · 30 fps
+          </span>
+        </span>
+        <a className="video-download" href={video.url} download={video.file}>
+          Unduh MP4
+        </a>
+      </div>
+    </div>
+  );
+}
 
 export default function AppChat() {
   const [messages, setMessages] = useState([]);
-  const [sessions, setSessions] = useState([]);
-  const [currentSessionId, setCurrentSessionId] = useState(null);
+  const [conversations, setConversations] = useState([]);
+  const [conversationId, setConversationId] = useState(null);
   const [input, setInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [llmSettings, setLlmSettings] = useState(() => loadLlmSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [viewerOpen, setViewerOpen] = useState(false);
-  const [currentVideo, setCurrentVideo] = useState(null);
-  const [bundle, setBundle] = useState(null);
-  const [bundleError, setBundleError] = useState(null);
+  const [theme, setTheme] = useState(initialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
 
   const messagesEndRef = useRef(null);
 
-  useEffect(() => {
-    let alive = true;
-    fetch('/bisindo_keypoints_all.json')
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((data) => {
-        if (alive) setBundle(data);
-      })
-      .catch((err) => {
-        if (alive) setBundleError(err.message);
-      });
-    return () => {
-      alive = false;
-    };
+  const refreshConversations = useCallback(() => {
+    getJson('/api/conversations')
+      .then((data) => setConversations(data.conversations))
+      .catch(() => {}); // daftar riwayat opsional; chat tetap jalan
   }, []);
+
+  useEffect(refreshConversations, [refreshConversations]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -50,92 +83,63 @@ export default function AppChat() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key !== 'Escape') return;
-      if (viewerOpen) setViewerOpen(false);
-      else if (settingsOpen) setSettingsOpen(false);
+      if (e.key === 'Escape' && settingsOpen) setSettingsOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewerOpen, settingsOpen]);
+  }, [settingsOpen]);
 
-  const addMessage = useCallback((role, content, videoData = null) => {
-    setMessages((prev) => [
-      ...prev,
-      { id: `${Date.now()}-${prev.length}`, role, content, videoData, timestamp: new Date() },
-    ]);
-  }, []);
-
-  const startNewSession = useCallback(() => {
-    if (messages.length > 0) {
-      const sessionId = `session-${Date.now()}`;
-      const firstUserMsg = messages.find((m) => m.role === 'user');
-      const title = firstUserMsg?.content.slice(0, 40) || 'Percakapan baru';
-      setSessions((prev) => [{ id: sessionId, title, messages: [...messages] }, ...prev]);
-    }
+  const startNewConversation = () => {
+    if (isProcessing) return;
     setMessages([]);
-    setCurrentSessionId(null);
-  }, [messages]);
+    setConversationId(null);
+  };
 
-  const loadSession = useCallback((session) => {
-    setMessages(session.messages);
-    setCurrentSessionId(session.id);
-  }, []);
+  const openConversation = async (id) => {
+    if (isProcessing) return;
+    try {
+      const conv = await getJson(`/api/conversations/${id}`);
+      setMessages(conv.messages);
+      setConversationId(conv.id);
+    } catch (err) {
+      setMessages((prev) => [...prev, localMessage('notice', err.message)]);
+    }
+  };
 
   const handleSend = async () => {
     const text = input.trim();
     if (!text || isProcessing) return;
 
     setInput('');
+    const pending = localMessage('user', text);
+    setMessages((prev) => [...prev, pending]);
 
     if (!llmSettings.apiKey) {
-      addMessage('user', text);
-      addMessage('notice', 'Mohon masukkan API terlebih dahulu di pengaturan.');
+      setMessages((prev) => [...prev, localMessage('notice', 'Mohon masukkan API key terlebih dahulu di Pengaturan.')]);
       setSettingsOpen(true);
       return;
     }
 
-    addMessage('user', text);
     setIsProcessing(true);
-
     try {
-      const chatRes = await fetch('/api/chat', {
+      const data = await getJson('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: text,
+          conversation_id: conversationId,
           api_key: llmSettings.apiKey,
-          provider: llmSettings.provider || 'openai',
+          provider: llmSettings.provider || 'auto',
           base_url: llmSettings.baseUrl || '',
           model: llmSettings.model || '',
         }),
       });
-
-      const chatData = await chatRes.json();
-      if (!chatRes.ok) throw new Error(chatData.detail || 'Permintaan gagal diproses');
-
-      if (chatData.action !== 'generate_video' || !chatData.word) {
-        addMessage('assistant', chatData.response || 'Maaf, saya belum bisa menjawab itu.');
-        return;
-      }
-
-      addMessage('assistant', chatData.response || `Menyiapkan video untuk "${chatData.word}".`);
-
-      const videoRes = await fetch('/api/compile-video-auto', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: chatData.word }),
-      });
-
-      const videoData = await videoRes.json();
-      if (!videoRes.ok) throw new Error(videoData.detail || 'Video gagal dibuat');
-
-      addMessage(
-        'assistant',
-        `Video untuk "${videoData.word}" sudah siap. Buka untuk memutar dan mengunduh.`,
-        videoData,
-      );
+      // Ganti pesan sementara dengan versi yang tersimpan di backend.
+      setMessages((prev) => [...prev.filter((m) => m.id !== pending.id), ...data.messages]);
+      setConversationId(data.conversation_id);
+      refreshConversations();
     } catch (err) {
-      addMessage('notice', err.message);
+      setMessages((prev) => [...prev, localMessage('notice', err.message)]);
     } finally {
       setIsProcessing(false);
     }
@@ -146,19 +150,6 @@ export default function AppChat() {
       e.preventDefault();
       handleSend();
     }
-  };
-
-  const openViewer = (videoData) => {
-    setCurrentVideo(videoData);
-    setViewerOpen(true);
-  };
-
-  const downloadVideo = (videoData) => {
-    if (!videoData?.video_url) return;
-    const a = document.createElement('a');
-    a.href = videoData.video_url;
-    a.download = `${videoData.uid}.mp4`;
-    a.click();
   };
 
   const saveSettings = (next) => {
@@ -188,19 +179,22 @@ export default function AppChat() {
       <aside className="chat-sidebar">
         <div className="sidebar-head">
           <h2>Riwayat</h2>
+          <button type="button" className="sidebar-new" onClick={startNewConversation} disabled={isProcessing}>
+            Percakapan baru
+          </button>
         </div>
         <div className="sidebar-list">
-          {sessions.length === 0 ? (
+          {conversations.length === 0 ? (
             <p className="sidebar-empty">Belum ada percakapan</p>
           ) : (
-            sessions.map((session) => (
+            conversations.map((conv) => (
               <button
-                key={session.id}
+                key={conv.id}
                 type="button"
-                className={`sidebar-item ${currentSessionId === session.id ? 'active' : ''}`}
-                onClick={() => loadSession(session)}
+                className={`sidebar-item ${conversationId === conv.id ? 'active' : ''}`}
+                onClick={() => openConversation(conv.id)}
               >
-                {session.title}
+                {conv.title}
               </button>
             ))
           )}
@@ -212,14 +206,24 @@ export default function AppChat() {
           <b>ISYARA</b>
           <span className="chat-subtitle">Studio Bahasa Isyarat BISINDO</span>
         </div>
-        <button
-          type="button"
-          className="settings-btn"
-          onClick={() => setSettingsOpen(true)}
-          aria-label="Buka pengaturan API"
-        >
-          Pengaturan
-        </button>
+        <div className="chat-actions">
+          <button
+            type="button"
+            className="settings-btn"
+            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            aria-pressed={theme === 'dark'}
+          >
+            {theme === 'dark' ? 'Mode terang' : 'Mode gelap'}
+          </button>
+          <button
+            type="button"
+            className="settings-btn"
+            onClick={() => setSettingsOpen(true)}
+            aria-label="Buka pengaturan API"
+          >
+            Pengaturan
+          </button>
+        </div>
       </header>
 
       <div className="chat-messages">
@@ -239,9 +243,6 @@ export default function AppChat() {
                 </li>
               ))}
             </ul>
-            {bundleError && (
-              <p>Data huruf gagal dimuat ({bundleError}). Video belum bisa diputar.</p>
-            )}
           </div>
         )}
 
@@ -250,25 +251,9 @@ export default function AppChat() {
             <div className="message-role">{roleLabel(msg.role)}</div>
             <div className="message-content">
               <div className="message-text">{msg.content}</div>
-
-              {msg.videoData && (
-                <button
-                  type="button"
-                  className="message-video"
-                  onClick={() => openViewer(msg.videoData)}
-                >
-                  <span className="video-meta">
-                    <span className="video-word">{msg.videoData.word}</span>
-                    <span className="video-facts">
-                      {msg.videoData.total_frames} frame, 30 fps
-                    </span>
-                  </span>
-                  <span className="video-open">Buka video</span>
-                </button>
-              )}
-
-              <time className="message-time" dateTime={msg.timestamp.toISOString()}>
-                {msg.timestamp.toLocaleTimeString('id-ID', {
+              {msg.video && <VideoCard video={msg.video} />}
+              <time className="message-time" dateTime={msg.created_at}>
+                {new Date(msg.created_at).toLocaleTimeString('id-ID', {
                   hour: '2-digit',
                   minute: '2-digit',
                 })}
@@ -299,11 +284,12 @@ export default function AppChat() {
             <textarea
               id="chat-input"
               className="chat-input"
-              placeholder="Tulis pesan, misalnya: buatkan video untuk kata HALO"
+              placeholder="Tulis pesan, misalnya: buatkan video hallo selamat datang"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               rows={1}
+              maxLength={2000}
               disabled={isProcessing}
               aria-label="Tulis pesan"
             />
@@ -331,15 +317,6 @@ export default function AppChat() {
         onClear={clearSettings}
         onClose={() => setSettingsOpen(false)}
       />
-
-      {viewerOpen && currentVideo && bundle && (
-        <VideoViewerModal
-          videoData={currentVideo}
-          bundle={bundle}
-          onClose={() => setViewerOpen(false)}
-          onExport={downloadVideo}
-        />
-      )}
     </div>
   );
 }

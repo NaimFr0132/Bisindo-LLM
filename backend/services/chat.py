@@ -1,30 +1,36 @@
-"""Layanan chat dengan LLM untuk deteksi intent & respon percakapan."""
+"""Panggilan ke LLM (orkestrator ISYARA). Satu penyedia per permintaan, tanpa fallback diam-diam."""
 
 from __future__ import annotations
 
-import json
-import re
-from typing import Any, Optional
+from typing import Optional
 
 import httpx
 
-from services.planner import DEFAULT_ENDPOINTS
+from services.plan import HOLD_MS, MAX_LETTERS, PAUSE_MS, TRANSITION_MS
 
-SYSTEM_PROMPT = """Kamu adalah asisten ISYARA untuk bahasa isyarat BISINDO.
+SYSTEM_PROMPT = f"""Kamu adalah ISYARA, orkestrator video fingerspelling BISINDO (abjad A-Z).
+Balas HANYA dengan satu objek JSON valid, tanpa markdown, sesuai salah satu bentuk ini.
 
-Tugasmu:
-1. Jika user minta dibuatkan video (mis: "buatkan video HALO", "buat video kata SAYA"),
-   balas dengan JSON:
-   {"action": "generate_video", "word": "HALO", "response": "Baik, saya akan membuat video untuk kata HALO."}
-
-2. Jika user chat biasa (mis: "apa itu BISINDO?", "halo", "apa kabar"),
-   balas dengan JSON:
-   {"action": "chat", "response": "BISINDO adalah bahasa isyarat Indonesia..."}
-
+1. Pengguna minta dibuatkan video (mis. "buatkan video hallo selamat datang"):
+{{"action": "generate_video",
+  "response": "<kalimat singkat untuk pengguna>",
+  "corrected": "<teks yang diminta setelah typo diperbaiki, huruf kecil>",
+  "words": [{{"letters": [{{"letter": "H", "hold_ms": 600}}, {{"letter": "A", "hold_ms": 600}}]}}],
+  "pause_ms": 400,
+  "transition_ms": 450}}
 Aturan:
-- word hanya huruf A-Z kapital, pisahkan spasi jika lebih dari 1 kata
-- Respon harus ramah dan natural
-- Output harus JSON valid tanpa markdown fence"""
+- Hanya teks yang ingin dieja, tanpa kata perintah seperti "buatkan video".
+- Perbaiki typo bahasa Indonesia (mis. "hallo" -> "halo"), tulis angka sebagai kata.
+- Setiap "letter" tepat satu huruf kapital A-Z. Buang tanda baca. Satu objek di "words" per kata.
+- hold_ms {HOLD_MS[0]}-{HOLD_MS[1]} (biasanya 600; 750-850 untuk huruf mirip M, N, U, V, K, P).
+- pause_ms {PAUSE_MS[0]}-{PAUSE_MS[1]} adalah jeda antarkata, transition_ms {TRANSITION_MS[0]}-{TRANSITION_MS[1]} adalah perpindahan antarhuruf.
+- Total maksimal {MAX_LETTERS} huruf. Kalau lebih, pakai bentuk 2 dan minta teks yang lebih pendek.
+
+2. Percakapan biasa (mis. "apa itu BISINDO?"):
+{{"action": "chat", "response": "<jawaban ramah dan singkat>"}}
+
+3. Pengguna minta huruf tertentu diperbaiki atau dipelajari ulang karena tangannya tidak menghadap ke depan atau kurang jelas:
+{{"action": "learn_letters", "letters": ["F", "N"], "response": "<kalimat singkat>"}}"""
 
 PROVIDER_CANDIDATES: list[tuple[str, str, str]] = [
     ("openai", "https://api.openai.com/v1/chat/completions", "gpt-4o-mini"),
@@ -33,28 +39,20 @@ PROVIDER_CANDIDATES: list[tuple[str, str, str]] = [
     ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "openai/gpt-4o-mini"),
     ("groq", "https://api.groq.com/openai/v1/chat/completions", "llama-3.3-70b-versatile"),
 ]
+ANTHROPIC_MODEL = "claude-3-5-haiku-latest"
 
 
-def _candidate_order(api_key: str, provider: Optional[str]) -> list[tuple[str, str, str]]:
-    p = (provider or "").strip().lower()
-    if p and p != "auto" and p in DEFAULT_ENDPOINTS:
-        url, model = DEFAULT_ENDPOINTS[p]
-        rest = [c for c in PROVIDER_CANDIDATES if c[0] != p]
-        return [(p, url, model)] + rest
-
-    # Tebak urutan berdasarkan prefix key agar cepat
+def provider_for_key(api_key: str) -> str:
+    """Tebak penyedia dari awalan key. Key hanya dikirim ke satu penyedia ini."""
+    if api_key.startswith("sk-ant-"):
+        return "anthropic"
     if api_key.startswith("AIza"):
-        first = "gemini"
-    elif api_key.startswith("sk-or-"):
-        first = "openrouter"
-    elif api_key.startswith("gsk_"):
-        first = "groq"
-    else:
-        first = "openai"
-
-    ordered = [c for c in PROVIDER_CANDIDATES if c[0] == first]
-    ordered += [c for c in PROVIDER_CANDIDATES if c[0] != first]
-    return ordered
+        return "gemini"
+    if api_key.startswith("sk-or-"):
+        return "openrouter"
+    if api_key.startswith("gsk_"):
+        return "groq"
+    return "openai"
 
 
 def _build_chat_completions_url(base_url: str) -> str:
@@ -91,25 +89,18 @@ async def _call_openai_compat(
     api_key: str,
     model: str,
     messages: list[dict[str, str]],
-    temperature: float = 0.7,
+    temperature: float,
 ) -> str:
     endpoint = _build_chat_completions_url(url)
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
-    payload = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-    }
-
-    resp = await client.post(endpoint, json=payload, headers=headers)
+    resp = await client.post(
+        endpoint,
+        json={"model": model, "messages": messages, "temperature": temperature},
+        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+    )
     if resp.is_error:
-        detail = _extract_provider_error(resp)
-        raise RuntimeError(f"HTTP {resp.status_code} ({endpoint}): {detail}")
-    data = resp.json()
-    return data.get("choices", [{}])[0].get("message", {}).get("content", "")
+        raise RuntimeError(f"HTTP {resp.status_code} ({endpoint}): {_extract_provider_error(resp)}")
+    choices = resp.json().get("choices") or [{}]
+    return choices[0].get("message", {}).get("content") or ""
 
 
 async def _call_anthropic(
@@ -117,8 +108,9 @@ async def _call_anthropic(
     api_key: str,
     system: str,
     user_message: str,
-    base_url: Optional[str] = None,
-    model: Optional[str] = None,
+    base_url: Optional[str],
+    model: str,
+    temperature: float,
 ) -> str:
     base = (base_url or "https://api.anthropic.com").strip().rstrip("/")
     endpoint = base if base.endswith("/v1/messages") else f"{base}/v1/messages"
@@ -130,156 +122,46 @@ async def _call_anthropic(
             "anthropic-version": "2023-06-01",
         },
         json={
-            "model": (model or "").strip() or "claude-3-5-haiku-latest",
-            "max_tokens": 512,
+            "model": model,
+            "max_tokens": 2048,
+            "temperature": temperature,
             "system": system,
             "messages": [{"role": "user", "content": user_message}],
         },
     )
     if resp.is_error:
-        detail = _extract_provider_error(resp)
-        raise RuntimeError(f"HTTP {resp.status_code} ({endpoint}): {detail}")
-    data = resp.json()
-    blocks = data.get("content", [])
+        raise RuntimeError(f"HTTP {resp.status_code} ({endpoint}): {_extract_provider_error(resp)}")
+    blocks = resp.json().get("content", [])
     return "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
 
 
-async def _call_gemini_native(
-    client: httpx.AsyncClient,
-    api_key: str,
-    system: str,
-    user_message: str,
-) -> str:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={api_key}"
-    resp = await client.post(
-        url,
-        headers={"Content-Type": "application/json"},
-        json={
-            "system_instruction": {"parts": [{"text": system}]},
-            "contents": [{"parts": [{"text": user_message}]}],
-        },
-    )
-    resp.raise_for_status()
-    data = resp.json()
-    return (
-        data.get("candidates", [{}])[0]
-        .get("content", {})
-        .get("parts", [{}])[0]
-        .get("text", "")
-    )
-
-
-async def _invoke_any_provider(
+async def ask_llm(
     message: str,
-    system: str,
     api_key: str,
     provider: Optional[str] = None,
     base_url: Optional[str] = None,
     model: Optional[str] = None,
-    temperature: float = 0.7,
-) -> tuple[str, str]:
-    messages = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": message},
-    ]
+    system: str = SYSTEM_PROMPT,
+    temperature: float = 0.2,
+) -> tuple[str, str, str]:
+    """Kirim satu pesan. Mengembalikan (teks_mentah, penyedia, model). Error jaringan/HTTP dilempar."""
+    name = (provider or "").strip().lower()
+    if name in ("", "auto"):
+        name = provider_for_key(api_key)
+    base_url = (base_url or "").strip()
+    model = (model or "").strip()
 
-    norm_provider = (provider or "").strip().lower()
+    async with httpx.AsyncClient(timeout=60) as client:
+        if name == "anthropic":
+            use_model = model or ANTHROPIC_MODEL
+            raw = await _call_anthropic(client, api_key, system, message, base_url, use_model, temperature)
+            return raw, name, use_model
 
-    async with httpx.AsyncClient(timeout=20) as client:
-        if norm_provider == "anthropic" or (
-            not base_url and norm_provider in ("", "auto") and api_key.startswith("sk-ant-")
-        ):
-            content = await _call_anthropic(
-                client, api_key, system, message, base_url=base_url, model=model
-            )
-            return content, "anthropic"
-
-        if base_url and base_url.strip():
-            default_model = dict((c[0], c[2]) for c in PROVIDER_CANDIDATES).get(
-                norm_provider, "gpt-4o-mini"
-            )
-            content = await _call_openai_compat(
-                client,
-                base_url.strip(),
-                api_key,
-                (model or "").strip() or default_model,
-                messages,
-                temperature,
-            )
-            return content, (norm_provider or "custom")
-
-        if norm_provider and norm_provider != "auto":
-            cand = next((c for c in PROVIDER_CANDIDATES if c[0] == norm_provider), None)
-            if cand:
-                cand_name, cand_url, cand_model = cand
-                use_model = (model or "").strip() or cand_model
-                content = await _call_openai_compat(
-                    client, cand_url, api_key, use_model, messages, temperature
-                )
-                return content, cand_name
-
-        last_err: Optional[Exception] = None
-        for cand_name, cand_url, cand_model in _candidate_order(api_key, provider):
-            use_model = (model or "").strip() or cand_model
-            try:
-                content = await _call_openai_compat(
-                    client, cand_url, api_key, use_model, messages, temperature
-                )
-                return content, cand_name
-            except Exception as exc:
-                last_err = exc
-
-        if last_err:
-            raise last_err
-        raise RuntimeError("Tidak ada provider yang cocok untuk API key ini")
-
-
-async def chat_with_llm(
-    message: str,
-    api_key: Optional[str] = None,
-    provider: str = "auto",
-    base_url: Optional[str] = None,
-    model: Optional[str] = None,
-) -> dict[str, Any]:
-    """Chat dengan LLM. Deteksi apakah user minta generate video atau chat biasa."""
-    key = (api_key or "").strip()
-    if not key:
-        return {
-            "action": "chat",
-            "error": True,
-            "response": "Mohon masukkan API terlebih dahulu di pengaturan.",
-        }
-
-    try:
-        content, detected = await _invoke_any_provider(
-            message=message,
-            system=SYSTEM_PROMPT,
-            api_key=key,
-            provider=provider,
-            base_url=base_url,
-            model=model,
-            temperature=0.7,
-        )
-        try:
-            cleaned = re.sub(r"```json\s*|\s*```", "", content).strip()
-            result = json.loads(cleaned)
-            if "action" not in result:
-                result["action"] = "chat"
-            if "response" not in result:
-                result["response"] = content
-            result["provider"] = detected
-            result["error"] = False
-            return result
-        except json.JSONDecodeError:
-            return {
-                "action": "chat",
-                "provider": detected,
-                "error": False,
-                "response": content or "Maaf, saya tidak mengerti.",
-            }
-    except Exception as exc:
-        return {
-            "action": "chat",
-            "error": True,
-            "response": f"Error komunikasi dengan LLM: {exc}",
-        }
+        cand = next((c for c in PROVIDER_CANDIDATES if c[0] == name), None)
+        url = base_url or (cand[1] if cand else "")
+        if not url:
+            raise RuntimeError(f"Penyedia '{name}' butuh Base URL di Pengaturan")
+        use_model = model or (cand[2] if cand else "gpt-4o-mini")
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": message}]
+        raw = await _call_openai_compat(client, url, api_key, use_model, messages, temperature)
+        return raw, name, use_model

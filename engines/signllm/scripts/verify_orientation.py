@@ -3,58 +3,16 @@ Verify orientation of letters in bisindo_keypoints_all.json.
 Menampilkan orientasi setiap varian dan memberi rekomendasi varian mana yang perlu di-replace.
 """
 import json
-import math
+import sys
+from importlib import import_module
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent))
+_interp = import_module('02_interpolate_hand_sequence')
+hand_orientation = _interp.hand_orientation
+score_variant = _interp.score_variant
+
 BUNDLE_PATH = Path(__file__).parent.parent / "bisindo_keypoints_all.json"
-
-def cross_product(v1, v2):
-    return [
-        v1[1]*v2[2] - v1[2]*v2[1],
-        v1[2]*v2[0] - v1[0]*v2[2],
-        v1[0]*v2[1] - v1[1]*v2[0]
-    ]
-
-def magnitude(v):
-    return math.sqrt(sum(x*x for x in v))
-
-def normalize(v):
-    mag = magnitude(v)
-    if mag < 1e-9:
-        return [0, 0, 0]
-    return [x/mag for x in v]
-
-def hand_orientation(keypoints):
-    """Hitung z-component palm normal. Negatif = depan, positif = belakang."""
-    wrist = keypoints[0]
-    index_mcp = keypoints[5]
-    pinky_mcp = keypoints[17]
-    
-    v1 = [index_mcp[i] - wrist[i] for i in range(3)]
-    v2 = [pinky_mcp[i] - wrist[i] for i in range(3)]
-    
-    normal = cross_product(v1, v2)
-    normal_norm = normalize(normal)
-    
-    return normal_norm[2]
-
-def score_variant(variant):
-    """Score varian: 10 = depan, 5 = samping, 0 = belakang. Rata-rata semua tangan."""
-    hands = variant.get('hands', [])
-    if not hands:
-        return -999
-    
-    total = 0
-    for hand in hands:
-        z_normal = hand_orientation(hand['keypoints'])
-        if z_normal < -0.3:
-            total += 10  # Depan
-        elif abs(z_normal) < 0.3:
-            total += 5   # Samping
-        else:
-            total += 0   # Belakang
-    
-    return total / len(hands)
 
 def main():
     with open(BUNDLE_PATH, 'r', encoding='utf-8') as f:

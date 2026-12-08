@@ -23,6 +23,29 @@ def _valid_hand(arr):
     return a if a.shape == (NUM_LM, 3) else None
 
 
+def hand_orientation(keypoints):
+    """Komponen z normal telapak (wrist, index MCP, pinky MCP). Negatif = menghadap kamera."""
+    kp = np.asarray(keypoints, dtype=np.float64)
+    n = np.cross(kp[5] - kp[0], kp[17] - kp[0])
+    mag = np.linalg.norm(n)
+    return float(n[2] / mag) if mag > 1e-9 else 0.0
+
+
+def hand_score(keypoints):
+    """10 = depan, 5 = samping, 0 = belakang. Sama dengan scoreVariantOrientation di retarget.js."""
+    z = hand_orientation(keypoints)
+    if z < -0.3:
+        return 10.0
+    return 5.0 if abs(z) < 0.3 else 0.0
+
+
+def score_variant(variant):
+    """Rata-rata skor hadap semua tangan valid di varian; -999 kalau tidak ada tangan."""
+    scores = [hand_score(h['keypoints']) for h in variant.get('hands', [])
+              if _valid_hand(h.get('keypoints')) is not None]
+    return sum(scores) / len(scores) if scores else -999.0
+
+
 def load_letter_hands(keypoints_dir, letter, prefer='Right'):
     """Load all extracted hand sets for a letter from npy files.
     Returns dict {right, left, source} same format as load_letter_from_bundle."""
@@ -69,8 +92,9 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
         left:  np.array (21,3) or None
         source: str
 
-    For two-hand letters, tries to find a variant that has BOTH hands.
-    For single-hand letters, picks the preferred handedness.
+    For two-hand letters, picks the variant with BOTH hands that faces the camera best.
+    For single-hand letters, picks the hand that faces the camera best (preferred
+    handedness breaks ties).
     """
     entry = bundle.get('letters', {}).get(letter)
     if not entry:
@@ -79,7 +103,8 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
     needs_two = letter in TWO_HAND_LETTERS
 
     if needs_two:
-        # First pass: find a single variant with both hands
+        # First pass: best-facing single variant with both hands (max keeps the first on ties)
+        best = None
         for variant in entry.get('variants', []):
             right = left = None
             for hd in variant.get('hands', []):
@@ -92,7 +117,11 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
                 elif h == 'Left' and left is None:
                     left = arr
             if right is not None and left is not None:
-                return {'right': right, 'left': left, 'source': variant.get('source', '')}
+                score = (hand_score(right) + hand_score(left)) / 2
+                if best is None or score > best[0]:
+                    best = (score, {'right': right, 'left': left, 'source': variant.get('source', '')})
+        if best:
+            return best[1]
 
         # Second pass: collect best from separate variants
         right_hand = left_hand = None
@@ -115,31 +144,20 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
         return None
 
     else:
-        # Single-hand letter: pick preferred, fallback to any
-        preferred_arr = None
-        fallback_arr = None
-        pref_hand = None
-        fall_hand = None
-        src = ''
+        # Single-hand letter: best-facing hand first, preferred handedness breaks ties
+        best = None
         for variant in entry.get('variants', []):
             for hd in variant.get('hands', []):
                 arr = _valid_hand(hd.get('keypoints'))
-                if arr is None:
-                    continue
                 h = hd.get('handedness', '')
-                if h == prefer and preferred_arr is None:
-                    preferred_arr = arr
-                    pref_hand = h
-                    src = variant.get('source', '')
-                elif fallback_arr is None:
-                    fallback_arr = arr
-                    fall_hand = h
-                    if not src:
-                        src = variant.get('source', '')
-        arr = preferred_arr if preferred_arr is not None else fallback_arr
-        hand = pref_hand if preferred_arr is not None else fall_hand
-        if arr is None:
+                if arr is None or h not in ('Right', 'Left'):
+                    continue
+                key = (hand_score(arr), h == prefer)
+                if best is None or key > best[0]:
+                    best = (key, arr, h, variant.get('source', ''))
+        if best is None:
             return None
+        _, arr, hand, src = best
         return {
             'right': arr if hand == 'Right' else None,
             'left':  arr if hand == 'Left'  else None,
@@ -221,7 +239,8 @@ def _render_hand(cur_prep, nxt_prep, t, breath=1.0):
 
 def build_sequence(letters_data, hold_frames=18, transition_frames=14, mode='smooth'):
     """
-    letters_data: list of dicts {letter, right (np.array|None), left (np.array|None), source}
+    letters_data: list of dicts {letter, right (np.array|None), left (np.array|None), source,
+                  hold_frames (optional: overrides the default for that letter)}
 
     Returns list of frames:
         {right_hand: [[x,y,z]*21] or None,
@@ -238,6 +257,7 @@ def build_sequence(letters_data, hold_frames=18, transition_frames=14, mode='smo
             'letter': ld['letter'],
             'right': _prep_hand(ld.get('right')),
             'left':  _prep_hand(ld.get('left')),
+            'hold': max(1, int(ld.get('hold_frames', hold_frames))),
         })
 
     frames = []
@@ -245,8 +265,9 @@ def build_sequence(letters_data, hold_frames=18, transition_frames=14, mode='smo
         nxt = prepped[i + 1] if i < len(prepped) - 1 else None
 
         # Hold frames
-        for f in range(hold_frames):
-            breath = 1.0 + 0.012 * np.sin(f / hold_frames * np.pi * 2)
+        hold = cur['hold']
+        for f in range(hold):
+            breath = 1.0 + 0.012 * np.sin(f / hold * np.pi * 2)
             frames.append({
                 'right_hand': _render_hand(cur['right'], None, None, breath),
                 'left_hand':  _render_hand(cur['left'],  None, None, breath),

@@ -11,8 +11,47 @@ import sys
 from datetime import datetime
 from typing import Any, Optional
 
-from config import EXPORTS_DIR, RENDERER_DIR, RENDERER_PUBLIC, ROOT_JSX
+from pathlib import Path
+
+from config import EXPORTS_DIR, HAND_MODEL_DIR, RENDERER_DIR, RENDERER_PUBLIC, ROOT_JSX, TEMP_DIR
 from services.keypoints import TWO_HAND_LETTERS, build_frames_from_text
+
+# Satu render Remotion sekaligus: render memakai CPU penuh, antrean lebih cepat dari paralel.
+_render_lock = asyncio.Lock()
+
+
+async def render_3d(frames: list[dict[str, Any]], uid: str) -> Path:
+    """
+    Render avatar tangan 3D (komposisi Isyara3D) ke storage/exports/{uid}.mp4.
+    Frame dikirim lewat --props, jadi Root.jsx tidak diubah dan render tidak saling tertukar.
+    """
+    props = TEMP_DIR / f"{uid}_props.json"
+    out = EXPORTS_DIR / f"{uid}.mp4"
+    props.write_text(json.dumps({"frames": frames}), encoding="utf-8")
+    cmd = [
+        "npx", "remotion", "render", "src/index.jsx", "Isyara3D", str(out),
+        f"--props={props}",
+        f"--public-dir={HAND_MODEL_DIR}",
+        "--gl=angle",
+        "--log=error",
+    ]
+    try:
+        async with _render_lock:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                cmd,
+                cwd=str(RENDERER_DIR),
+                capture_output=True,
+                text=True,
+                shell=(sys.platform == "win32"),
+                timeout=900,
+            )
+    finally:
+        props.unlink(missing_ok=True)
+    if proc.returncode != 0 or not out.exists():
+        tail = (proc.stderr or proc.stdout or "")[-800:]
+        raise RuntimeError(f"Render video gagal: {tail}")
+    return out
 
 
 def make_uid(word: str) -> str:

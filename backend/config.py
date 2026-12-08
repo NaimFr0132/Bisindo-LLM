@@ -37,8 +37,15 @@ STORAGE_DIR = BASE_DIR / "storage"
 SESSIONS_DIR = STORAGE_DIR / "sessions"
 EXPORTS_DIR = STORAGE_DIR / "exports"
 TEMP_DIR = STORAGE_DIR / "temporary"
+CONVERSATIONS_DIR = STORAGE_DIR / "conversations"
+MEMORY_DIR = STORAGE_DIR / "memory"
+# Varian huruf hasil belajar dari dataset foto. Tetap ada walau API key / LLM diganti.
+MEMORY_PATH = MEMORY_DIR / "learned_variants.json"
 
-for _d in (SESSIONS_DIR, EXPORTS_DIR, TEMP_DIR):
+# Dataset foto BISINDO ({train,val}/{A..Z}/*.jpg) untuk belajar varian baru.
+PHOTO_DATASET_DIR = RENDERER_PUBLIC / "bisindo" / "images"
+
+for _d in (SESSIONS_DIR, EXPORTS_DIR, TEMP_DIR, CONVERSATIONS_DIR, MEMORY_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
 # Modul interpolasi tinggal di engines/signllm/scripts dengan nama berawalan angka,
@@ -47,3 +54,4 @@ if str(SIGNLLM_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SIGNLLM_SCRIPTS))
 
 INTERPOLATE_MODULE = "02_interpolate_hand_sequence"
+LEARN_MODULE = "learn_letters"

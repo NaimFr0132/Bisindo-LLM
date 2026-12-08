@@ -16,7 +16,6 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from fastapi import FastAPI  # noqa: E402
-from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from api.routes import router as api_router  # noqa: E402
@@ -25,13 +24,8 @@ from config import ASSETS_HAND3D, EXPORTS_DIR, FRONTEND_DIR, SESSIONS_DIR, TEMP_
 
 app = FastAPI(title="BISINDO 3D SignLLM API", version="1.0.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Tanpa CORS: frontend memanggil lewat origin yang sama (proxy Vite atau build di :8000),
+# jadi situs lain tidak bisa memakai API ini dari browser.
 
 app.include_router(api_router)
 app.include_router(ws_router)

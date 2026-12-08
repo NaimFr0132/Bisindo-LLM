@@ -1,34 +1,102 @@
-"""Layanan keypoint: bundle A-Z, pembentukan frame, dan interpolasi."""
+"""Layanan keypoint: bundle A-Z (+ varian hasil belajar), pembentukan frame, dan interpolasi."""
 
 from __future__ import annotations
 
+import json
 from importlib import import_module
 from typing import Any, Optional
 
-from config import BUNDLE_PATH, INTERPOLATE_MODULE
+from config import BUNDLE_PATH, INTERPOLATE_MODULE, MEMORY_PATH
+
+FPS = 30
 
 _bundle_cache: Optional[dict[str, Any]] = None
+_merged_cache: tuple[float, dict[str, Any]] | None = None
 
 _interp = import_module(INTERPOLATE_MODULE)
 TWO_HAND_LETTERS: set[str] = _interp.TWO_HAND_LETTERS
 load_letter_from_bundle = _interp.load_letter_from_bundle
 build_sequence = _interp.build_sequence
+hand_score = _interp.hand_score
+
+
+def load_memory() -> dict[str, Any]:
+    """Memori belajar di disk: varian per huruf + catatan eksperimen. Tidak terikat API key."""
+    if not MEMORY_PATH.exists():
+        return {"letters": {}, "experiments": []}
+    return json.loads(MEMORY_PATH.read_text(encoding="utf-8"))
 
 
 def get_bundle() -> dict[str, Any]:
-    global _bundle_cache
+    """Bundle dataset ditambah varian hasil belajar. Varian dipilih per skor hadap, jadi yang lebih baik menang."""
+    global _bundle_cache, _merged_cache
     if _bundle_cache is None:
         if not BUNDLE_PATH.exists():
             raise FileNotFoundError(f"Keypoint bundle tidak ditemukan: {BUNDLE_PATH}")
-        import json
+        _bundle_cache = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
 
-        loaded: dict[str, Any] = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
-        _bundle_cache = loaded
-    return _bundle_cache
+    mtime = MEMORY_PATH.stat().st_mtime if MEMORY_PATH.exists() else 0.0
+    if _merged_cache is None or _merged_cache[0] != mtime:
+        learned = load_memory().get("letters", {})
+        letters = {
+            k: {**v, "variants": v.get("variants", []) + learned.get(k, [])}
+            for k, v in _bundle_cache.get("letters", {}).items()
+        }
+        _merged_cache = (mtime, {**_bundle_cache, "letters": letters})
+    return _merged_cache[1]
 
 
 def available_letters() -> list[str]:
     return sorted(get_bundle().get("letters", {}).keys())
+
+
+def _build(
+    specs: list[tuple[str, Optional[int]]],
+    transition_frames: int,
+    mode: str,
+    prefer_hand: str,
+    default_hold: int = 18,
+) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """specs = [(huruf, hold_frames atau None)]. Mengembalikan (kata_bersih, frames, meta_huruf)."""
+    bundle = get_bundle()
+    letters_data: list[dict[str, Any]] = []
+    for letter, hold in specs:
+        res = load_letter_from_bundle(bundle, letter, prefer_hand)
+        if res is None:
+            continue
+        hands = [h for h in (res["right"], res["left"]) if h is not None]
+        letters_data.append(
+            {
+                "letter": letter,
+                "right": res["right"],
+                "left": res["left"],
+                "source": res["source"],
+                "hold_frames": hold if hold is not None else default_hold,
+                "facing_score": sum(hand_score(h) for h in hands) / len(hands),
+            }
+        )
+
+    if not letters_data:
+        return "", [], []
+
+    frames = build_sequence(
+        letters_data,
+        hold_frames=default_hold,
+        transition_frames=transition_frames,
+        mode=mode,
+    )
+    meta = [
+        {
+            "letter": h["letter"],
+            "has_right": h["right"] is not None,
+            "has_left": h["left"] is not None,
+            "source": h["source"],
+            "hold_frames": h["hold_frames"],
+            "facing_score": h["facing_score"],
+        }
+        for h in letters_data
+    ]
+    return "".join(h["letter"] for h in letters_data), frames, meta
 
 
 def build_frames_from_text(
@@ -38,47 +106,27 @@ def build_frames_from_text(
     mode: str = "smooth",
     prefer_hand: str = "Right",
 ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Ubah teks menjadi urutan frame keypoint siap-render (durasi sama untuk semua huruf)."""
+    specs = [(c, None) for c in text.upper() if c.isalpha()]
+    return _build(specs, transition_frames, mode, prefer_hand, default_hold=hold_frames)
+
+
+def ms_to_frames(ms: int) -> int:
+    return max(1, round(ms * FPS / 1000))
+
+
+def build_frames_from_plan(plan: dict[str, Any]) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """
-    Ubah teks menjadi urutan frame keypoint siap-render.
-
-    Mengembalikan (kata_bersih, frames, meta_huruf).
-    Setiap tangan yang hadir selalu berisi tepat 21 titik.
+    Frame dari rencana LLM yang sudah divalidasi (lihat services.plan).
+    Jeda antarkata = tangan menahan huruf terakhir kata itu selama pause_ms.
     """
-    bundle = get_bundle()
-    letters = [c for c in text.upper() if c.isalpha()]
-
-    letters_data: list[dict[str, Any]] = []
-    for letter in letters:
-        res = load_letter_from_bundle(bundle, letter, prefer_hand)
-        if res is None:
-            continue
-        letters_data.append(
-            {
-                "letter": letter,
-                "right": res["right"],
-                "left": res["left"],
-                "source": res["source"],
-            }
-        )
-
-    if not letters_data:
-        return "", [], []
-
-    frames = build_sequence(
-        letters_data,
-        hold_frames=hold_frames,
-        transition_frames=transition_frames,
-        mode=mode,
-    )
-
-    meta = [
-        {
-            "letter": h["letter"],
-            "has_right": h["right"] is not None,
-            "has_left": h["left"] is not None,
-            "source": h["source"],
-        }
-        for h in letters_data
-    ]
-    clean = "".join(h["letter"] for h in letters_data)
-    return clean, frames, meta
+    pause = round(plan["pause_ms"] * FPS / 1000)
+    specs: list[tuple[str, Optional[int]]] = []
+    words = plan["words"]
+    for wi, word in enumerate(words):
+        for li, item in enumerate(word["letters"]):
+            hold = ms_to_frames(item["hold_ms"])
+            if li == len(word["letters"]) - 1 and wi < len(words) - 1:
+                hold += pause
+            specs.append((item["letter"], hold))
+    return _build(specs, ms_to_frames(plan["transition_ms"]), "smooth", "Right")

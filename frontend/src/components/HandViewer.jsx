@@ -1,17 +1,13 @@
 import React, { useEffect, useRef } from 'react';
-import * as THREE from 'three';
 import {
   buildHandRig,
   computeCanonicalLengths,
   scaleLengths,
-  applyBoneQuats,
   setDisplayMode,
 } from '../hand-model.js';
-import { loadGlbHands, applyGlbBoneQuats } from '../glb-hand.js';
+import { loadGlbHands } from '../glb-hand.js';
 import { computeCanonicalOffsets } from '../offsets.js';
-import { poseFromRawHands } from '../retarget.js';
-
-const HAND_SCALE = 1.0;
+import { THREE, HAND_SCALE, createStage, applyFrame } from '../stage.js';
 
 /**
  * HandViewer + HandRig:
@@ -54,70 +50,11 @@ export default function HandViewer({
       preserveDrawingBuffer: true,
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     viewport.appendChild(renderer.domElement);
     rendererRef.current = renderer; // NEW: Store renderer untuk capture
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#0a0a12');
-    scene.fog = new THREE.Fog('#0a0a12', 14, 30);
-
-    const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
-    const CAMERA_BASE_DISTANCE = 7.5;
-    const CAMERA_TARGET = new THREE.Vector3(0, 0.25, 0);
-    const FIT_WIDTH = 6.4;
-    camera.position.set(0, 0.35, CAMERA_BASE_DISTANCE);
-    camera.lookAt(CAMERA_TARGET);
-
-    const hemi = new THREE.HemisphereLight('#ffffff', '#3a2a22', 1.1);
-    hemi.position.set(0, 8, 0);
-    scene.add(hemi);
-    scene.add(new THREE.AmbientLight('#ffffff', 0.25));
-
-    const keyLight = new THREE.DirectionalLight('#ffffff', 1.9);
-    keyLight.position.set(3.5, 6, 5);
-    keyLight.castShadow = true;
-    keyLight.shadow.mapSize.set(1024, 1024);
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 20;
-    keyLight.shadow.camera.left = -5;
-    keyLight.shadow.camera.right = 5;
-    keyLight.shadow.camera.top = 5;
-    keyLight.shadow.camera.bottom = -5;
-    keyLight.shadow.bias = -0.0005;
-    scene.add(keyLight);
-
-    const fillLight = new THREE.DirectionalLight('#8ab4ff', 0.55);
-    fillLight.position.set(-5, 1.5, 3);
-    scene.add(fillLight);
-
-    const rimLight = new THREE.DirectionalLight('#ffffff', 0.35);
-    rimLight.position.set(0, -2, -5);
-    scene.add(rimLight);
-
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(6, 64),
-      new THREE.MeshStandardMaterial({ color: '#12121c', roughness: 1, metalness: 0 }),
-    );
-    floor.rotation.x = -Math.PI / 2;
-    floor.position.y = -1.9;
-    floor.receiveShadow = true;
-    scene.add(floor);
-
-    function resize() {
-      const w = viewport.clientWidth;
-      const h = viewport.clientHeight;
-      if (!w || !h) return;
-      renderer.setSize(w, h, false);
-      camera.aspect = w / h;
-      const vFov = (camera.fov * Math.PI) / 180;
-      const fitDistance = (FIT_WIDTH / 2) / (Math.tan(vFov / 2) * camera.aspect);
-      const distance = Math.max(CAMERA_BASE_DISTANCE, fitDistance);
-      camera.position.set(0, 0.35, distance);
-      camera.updateProjectionMatrix();
-    }
-
+    const { scene, camera, fit } = createStage(renderer);
+    const resize = () => fit(viewport.clientWidth, viewport.clientHeight);
     const ro = new ResizeObserver(resize);
     ro.observe(viewport);
     resize();
@@ -205,9 +142,8 @@ export default function HandViewer({
     const { right: rigRight, left: rigLeft, ready } = rigsRef.current;
     if (!ready) return;
 
-    if (!currentFrame) {
-      rigRight.group.visible = false;
-      rigLeft.group.visible = false;
+    const applied = applyFrame(rigRight, rigLeft, currentFrame);
+    if (!applied) {
       onTelemetryRef.current?.({
         handMode: 'idle',
         rightActive: false,
@@ -221,53 +157,7 @@ export default function HandViewer({
       });
       return;
     }
-
-    const pose = poseFromRawHands(
-      currentFrame.right_hand,
-      currentFrame.left_hand,
-      currentFrame.letter || '',
-    );
-
-    const applyQuats = (rig, quats) =>
-      rig.isGlb ? applyGlbBoneQuats(rig, quats) : applyBoneQuats(rig, quats);
-
-    const offsets = [pose.right?.offset, pose.left?.offset].filter(Boolean);
-    const center = new THREE.Vector3();
-    if (offsets.length) {
-      for (const o of offsets) center.add(o);
-      center.divideScalar(offsets.length);
-    }
-
-    // Raw wrist Z (MediaPipe: negative = closer/maju, positive = farther/mundur)
-    // Flip sign so +Z = maju ke kamera, -Z = mundur
-    const rawZRight = currentFrame.right_hand?.[0]?.[2] != null
-      ? -currentFrame.right_hand[0][2]
-      : 0;
-    const rawZLeft = currentFrame.left_hand?.[0]?.[2] != null
-      ? -currentFrame.left_hand[0][2]
-      : 0;
-
-    if (pose.right) {
-      applyQuats(rigRight, pose.right.quats);
-      rigRight.group.position
-        .copy(pose.right.offset)
-        .sub(center)
-        .multiplyScalar(HAND_SCALE);
-      // Add subtle Z depth displacement from raw MediaPipe wrist Z
-      rigRight.group.position.z += THREE.MathUtils.clamp(rawZRight * 4.0, -1.2, 1.2);
-    }
-
-    if (pose.left) {
-      applyQuats(rigLeft, pose.left.quats);
-      rigLeft.group.position
-        .copy(pose.left.offset)
-        .sub(center)
-        .multiplyScalar(HAND_SCALE);
-      rigLeft.group.position.z += THREE.MathUtils.clamp(rawZLeft * 4.0, -1.2, 1.2);
-    }
-
-    rigRight.group.visible = Boolean(pose.right);
-    rigLeft.group.visible = Boolean(pose.left);
+    const { pose, rawZRight, rawZLeft } = applied;
 
     const dzR = rawZRight - prevDepthRef.current.right;
     const dzL = rawZLeft - prevDepthRef.current.left;

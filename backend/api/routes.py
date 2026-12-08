@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from api.schemas import ChatRequest, CompileVideoAutoRequest, CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest
+from api.schemas import ChatRequest, CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest, ValidateKeyRequest
 from config import ROOT_JSX
-from services import exporter, planner
-from services.chat import chat_with_llm
+from services import conversations, exporter, planner
+from services.assistant import handle_message
+from services.chat import ask_llm
 from services.keypoints import TWO_HAND_LETTERS, available_letters
 from sessions import store as session_store
 
@@ -39,17 +40,41 @@ async def plan_gesture(req: PlanRequest):
 
 @router.post("/chat")
 async def chat(req: ChatRequest):
-    """Chat endpoint dengan deteksi intent untuk generate video atau chat biasa."""
+    """Satu pesan chat: dijawab, atau dibuatkan video, lalu disimpan ke percakapan beserta log."""
+    key = (req.api_key or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Mohon masukkan API key terlebih dahulu di Pengaturan.")
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong")
-    
-    return await chat_with_llm(
-        req.message,
-        api_key=req.api_key,
-        provider=req.provider,
-        base_url=req.base_url,
-        model=req.model,
+    return await handle_message(
+        req.conversation_id, req.message.strip(), key, req.provider, req.base_url, req.model
     )
+
+
+@router.post("/validate-key")
+async def validate_key(req: ValidateKeyRequest):
+    """Uji koneksi ke LLM tanpa membuat percakapan."""
+    try:
+        raw, provider, model = await ask_llm(
+            "Balas dengan kata OK saja.", req.api_key.strip(), req.provider, req.base_url, req.model,
+            system="Kamu asisten uji koneksi.",
+        )
+    except Exception as exc:  # noqa: BLE001 - pesan error ditampilkan di Pengaturan
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "provider": provider, "model": model, "reply": raw[:80]}
+
+
+@router.get("/conversations")
+def list_conversations():
+    return {"conversations": conversations.list_all()}
+
+
+@router.get("/conversations/{conv_id}")
+def get_conversation(conv_id: str):
+    conv = conversations.get(conv_id)
+    if conv is None:
+        raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan")
+    return conv
 
 
 @router.post("/export-video")
@@ -78,42 +103,6 @@ async def compile_video(req: CompileVideoRequest):
             req.frames,
             req.fps,
         )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@router.post("/compile-video-auto")
-async def compile_video_auto(req: CompileVideoAutoRequest):
-    """Auto-generate video dari text (untuk chat interface). Tidak perlu capture frame manual."""
-    try:
-        # Build frames from text
-        from services.keypoints import build_frames_from_text
-        
-        clean, frames, meta = build_frames_from_text(
-            req.text,
-            hold_frames=18,
-            transition_frames=14,
-            mode='smooth',
-        )
-        
-        if not frames:
-            raise ValueError("Tidak ada huruf A-Z yang bisa dibuat videonya")
-        
-        # Return frames data (frontend akan render di viewer modal)
-        import uuid
-        from datetime import datetime
-        
-        uid = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + clean[:16]
-        
-        return {
-            "uid": uid,
-            "word": clean,
-            "total_frames": len(frames),
-            "frames": frames,
-            "video_url": None,  # Video belum di-compile, akan di-compile saat export
-        }
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except RuntimeError as exc:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PlanRequest(BaseModel):
@@ -16,8 +16,9 @@ class PlanRequest(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    """Request untuk chat dengan LLM (deteksi intent)."""
-    message: str
+    """Satu pesan chat. conversation_id kosong = percakapan baru."""
+    message: str = Field(min_length=1, max_length=2000)
+    conversation_id: Optional[str] = None
     api_key: Optional[str] = None
     provider: str = "auto"
     base_url: Optional[str] = None
@@ -26,7 +27,7 @@ class ChatRequest(BaseModel):
 
 class ValidateKeyRequest(BaseModel):
     """Request untuk validasi API key LLM."""
-    api_key: str
+    api_key: str = Field(min_length=1)
     provider: Optional[str] = "auto"
     base_url: Optional[str] = None
     model: Optional[str] = None
@@ -51,9 +52,3 @@ class CompileVideoRequest(BaseModel):
     word: str = "SAYA"
     frames: list[str]  # List of base64 data URLs
     fps: int = 30
-
-
-class CompileVideoAutoRequest(BaseModel):
-    """Request untuk auto-generate video dari text (chat interface)."""
-    text: str
-    plan: Optional[dict[str, Any]] = None
