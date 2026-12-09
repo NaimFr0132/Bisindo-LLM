@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import HandViewer from './components/HandViewer.jsx';
-import SettingsModal, { STORAGE_KEY, loadLlmSettings } from './components/SettingsModal.jsx';
+import SettingsModal, { EMPTY_SETTINGS, STORAGE_KEY, loadLlmSettings } from './components/SettingsModal.jsx';
 import { pickVariant } from './retarget.js';
 
 const INITIAL_TELEMETRY = {
@@ -186,18 +186,19 @@ export default function App() {
         body: JSON.stringify({
           text: rawText,
           api_key: llmSettings.apiKey || null,
-          provider: llmSettings.provider || 'openai',
+          provider: llmSettings.provider || 'auto',
           base_url: llmSettings.baseUrl || null,
           model: llmSettings.model || null,
         }),
       });
-      if (res.ok) {
-        const plan = await res.json();
-        setPlanResult(plan);
-        if (plan.corrected) streamText = plan.corrected;
-      }
-    } catch {
-      // Fallback to raw text if planner unreachable
+      const plan = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(plan.detail || `Planner gagal (HTTP ${res.status})`);
+      setPlanResult(plan);
+      if (plan.corrected) streamText = plan.corrected;
+    } catch (err) {
+      // Tanpa rencana pengganti: tampilkan error, jangan putar teks mentah.
+      setStatusMsg(err.message, 'err');
+      return;
     } finally {
       setPlanning(false);
     }
@@ -417,8 +418,7 @@ export default function App() {
   };
 
   const handleClearSettings = () => {
-    const empty = { provider: 'openai', apiKey: '', baseUrl: '', model: '' };
-    setLlmSettings(empty);
+    setLlmSettings(EMPTY_SETTINGS);
     localStorage.removeItem(STORAGE_KEY);
     setStatusMsg('API Key LLM dihapus', 'warn');
   };
@@ -437,7 +437,7 @@ export default function App() {
             {wsConnected ? 'WS Connected' : 'WS Offline'}
           </span>
           <span className={`pill ${llmSettings.apiKey ? 'ok' : ''}`}>
-            {llmSettings.apiKey ? `LLM: ${llmSettings.provider}` : 'LLM: Fallback'}
+            {llmSettings.apiKey ? `LLM: ${llmSettings.provider}` : 'LLM: belum diatur'}
           </span>
           <button type="button" onClick={() => setSettingsOpen(true)}>
             ⚙ API Key LLM

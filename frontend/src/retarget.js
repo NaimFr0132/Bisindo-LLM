@@ -50,7 +50,7 @@ function palmBasis(pts) {
  * Quaternion dunia untuk satu bone: +Y lokal dipetakan ke arah bone,
  * sedangkan sumbu putar (twist) dikunci oleh normal telapak.
  */
-function boneWorldQuat(dir, palmNormal) {
+export function boneWorldQuat(dir, palmNormal) {
   const y = dir.clone().normalize();
   let z = palmNormal.clone().sub(y.clone().multiplyScalar(palmNormal.dot(y)));
   if (z.lengthSq() < 1e-9) {
@@ -144,7 +144,8 @@ function scoreVariantOrientation(variant) {
   let count = 0;
   
   for (const hand of hands) {
-    const zNormal = handOrientation(hand.keypoints);
+    // Tangan kiri = cerminan kanan: tanda dibalik, sama dengan hand_score di Python.
+    const zNormal = handOrientation(hand.keypoints) * (hand.handedness === 'Left' ? -1 : 1);
     // z_normal < -0.3: depan (skor tinggi)
     // z_normal -0.3..0.3: samping (skor medium)
     // z_normal > 0.3: belakang (skor rendah)
@@ -228,45 +229,12 @@ export function getLetterPose(bundle, letter) {
   const variant = pickVariant(bundle, letter);
   if (!variant) return null;
 
-  const rawRight = handOf(variant, 'Right');
-  const rawLeft = handOf(variant, 'Left');
-  if (!rawRight && !rawLeft) return null;
-
-  // Tangan acuan: kanan kalau ada, kalau tidak kiri.
-  const ref = rawRight || rawLeft;
-  const refKp = ref.keypoints;
-  const refUnit = rawDist(refKp[WRIST], refKp[MIDDLE_MCP]) || 1;
-  const refWrist = refKp[WRIST];
-
-  const build = (hand) => {
-    if (!hand) return null;
-    const kp = hand.keypoints;
-    if (!kp || kp.length !== LANDMARK_COUNT) return null;
-
-    // Normalisasi per tangan: origin = pergelangan sendiri, unit = 0→9 sendiri.
-    const unit = rawDist(kp[WRIST], kp[MIDDLE_MCP]) || 1;
-    const origin = kp[WRIST];
-
-    const pts = kp.map((p) => new THREE.Vector3(
-      p[0] - origin[0],
-      -(p[1] - origin[1]),
-      -(p[2] - origin[2]),
-    ).divideScalar(unit));
-
-    const { quats, wrist } = poseFromNormalized(pts);
-
-    // Offset pergelangan terhadap tangan acuan, dalam satuan unit acuan.
-    const offset = new THREE.Vector3(
-      (origin[0] - refWrist[0]) / refUnit,
-      -(origin[1] - refWrist[1]) / refUnit,
-      -(origin[2] - refWrist[2]) / refUnit,
-    );
-
-    return { quats, wrist, offset, points: pts };
-  };
-
-  const right = build(rawRight);
-  const left = build(rawLeft);
+  const { right, left } = poseFromRawHands(
+    handOf(variant, 'Right')?.keypoints,
+    handOf(variant, 'Left')?.keypoints,
+    letter,
+  );
+  if (!right && !left) return null;
 
   const missing = [];
   if (TWO_HAND_LETTERS.has(letter)) {

@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { LANDMARK_COUNT, PARENTS } from './hand-model.js';
+import { boneWorldQuat } from './retarget.js';
 
 /** Pemetaan indeks landmark MediaPipe (0..20) → nama bone Blender (tanpa .L/.R). */
 export const BLENDER_BONE_NAMES = [
@@ -35,20 +36,6 @@ export const BLENDER_BONE_NAMES = [
   'Pinky.Middle',       // 19
   'Pinky.Distal',       // 20
 ];
-
-/** Harus sama persis dengan boneWorldQuat di retarget.js. */
-function boneWorldQuat(dir, palmNormal) {
-  const y = dir.clone().normalize();
-  let z = palmNormal.clone().sub(y.clone().multiplyScalar(palmNormal.dot(y)));
-  if (z.lengthSq() < 1e-9) {
-    const alt = Math.abs(y.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
-    z = alt.sub(y.clone().multiplyScalar(alt.dot(y)));
-  }
-  z.normalize();
-  const x = new THREE.Vector3().crossVectors(y, z);
-  const m = new THREE.Matrix4().makeBasis(x, y, z);
-  return new THREE.Quaternion().setFromRotationMatrix(m);
-}
 
 /**
  * Bungkus satu Rig (.L atau .R) dari GLB menjadi objek rig yang kompatibel

@@ -37,8 +37,8 @@ src/
 ├── App.jsx, styles.css         # studio 3D lama (tidak dimuat; lihat README root)
 ```
 
-Skrip di root folder ini (`test-*.mjs`, `shot-*.mjs`, `render-video.mjs`) adalah alat uji
-dan screenshot. `node test-all.mjs` memeriksa pose A–Z.
+Skrip `test-*.mjs` di root folder ini adalah uji Node tanpa browser (pose, rig, mesh).
+`node test-all.mjs` memeriksa pose A–Z.
 
 ## Asumsi eksplisit
 

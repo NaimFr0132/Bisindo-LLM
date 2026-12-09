@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 class PlanRequest(BaseModel):
     text: str
     api_key: Optional[str] = None
-    provider: str = "openai"
+    provider: str = "auto"
     base_url: Optional[str] = None
     model: Optional[str] = None
 

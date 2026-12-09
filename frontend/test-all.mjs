@@ -110,9 +110,9 @@ check('seluruh rangkaian selesai tanpa error', guard < 100000, `${guard} tick`);
 const p2 = new SequencePlayer({
   bundle, onPose: () => {}, onMessage: () => {}, onStep: () => {},
 });
-const sayа = p2.playSequence('SAYA');
-check('playSequence("SAYA") = 4 huruf', sayа.length === 4,
-  sayа.map((s) => s.letter).join(''));
+const saya = p2.playSequence('SAYA');
+check('playSequence("SAYA") = 4 huruf', saya.length === 4,
+  saya.map((s) => s.letter).join(''));
 
 console.log('');
 if (failures) { console.log(`${failures} GAGAL`); process.exit(1); }

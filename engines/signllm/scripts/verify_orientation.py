@@ -49,16 +49,9 @@ def main():
             hand_info = []
             for hand in hands:
                 z_norm = hand_orientation(hand['keypoints'])
-                handedness = hand['handedness'][0]
-                
-                if z_norm < -0.3:
-                    orientation = "DEPAN ✓"
-                elif abs(z_norm) < 0.3:
-                    orientation = "SAMPING"
-                else:
-                    orientation = "BELAKANG ✗"
-                
-                hand_info.append(f"[{handedness}] z={z_norm:6.3f} ({orientation})")
+                s = _interp.hand_score(hand['keypoints'], hand['handedness'])
+                orientation = {10.0: "DEPAN ✓", 5.0: "SAMPING"}.get(s, "BELAKANG ✗")
+                hand_info.append(f"[{hand['handedness'][0]}] z={z_norm:6.3f} ({orientation})")
             
             source = variant.get('source', '?')
             scored.append({

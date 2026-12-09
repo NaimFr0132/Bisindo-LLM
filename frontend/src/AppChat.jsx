@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import SettingsModal, { loadLlmSettings, STORAGE_KEY } from './components/SettingsModal.jsx';
+import SettingsModal, { EMPTY_SETTINGS, loadLlmSettings, STORAGE_KEY } from './components/SettingsModal.jsx';
 import './chat.css';
 
 const EXAMPLES = [
@@ -15,8 +15,6 @@ function initialTheme() {
   if (saved === 'dark' || saved === 'light') return saved;
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
-
-const EMPTY_SETTINGS = { provider: 'gemini', apiKey: '', baseUrl: '', model: '' };
 
 async function getJson(url, options) {
   const res = await fetch(url, options);

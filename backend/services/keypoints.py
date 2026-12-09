@@ -64,7 +64,7 @@ def _build(
         res = load_letter_from_bundle(bundle, letter, prefer_hand)
         if res is None:
             continue
-        hands = [h for h in (res["right"], res["left"]) if h is not None]
+        hands = [(h, side) for h, side in ((res["right"], "Right"), (res["left"], "Left")) if h is not None]
         letters_data.append(
             {
                 "letter": letter,
@@ -72,7 +72,7 @@ def _build(
                 "left": res["left"],
                 "source": res["source"],
                 "hold_frames": hold if hold is not None else default_hold,
-                "facing_score": sum(hand_score(h) for h in hands) / len(hands),
+                "facing_score": sum(hand_score(h, side) for h, side in hands) / len(hands),
             }
         )
 

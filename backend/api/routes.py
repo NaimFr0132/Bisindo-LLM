@@ -10,6 +10,7 @@ from services import conversations, exporter, planner
 from services.assistant import handle_message
 from services.chat import ask_llm
 from services.keypoints import TWO_HAND_LETTERS, available_letters
+from services.plan import PlanError
 from sessions import store as session_store
 
 router = APIRouter(prefix="/api")
@@ -27,15 +28,18 @@ def health():
 
 @router.post("/plan")
 async def plan_gesture(req: PlanRequest):
+    """Rencana gestur dari LLM. Gagal = error ke pengguna, tanpa rencana pengganti."""
+    key = (req.api_key or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="Mohon masukkan API key terlebih dahulu di Pengaturan.")
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Teks tidak boleh kosong")
-    return await planner.plan_gesture(
-        req.text,
-        api_key=req.api_key,
-        provider=req.provider,
-        base_url=req.base_url,
-        model=req.model,
-    )
+    try:
+        return await planner.plan_gesture(req.text, key, req.provider, req.base_url, req.model)
+    except PlanError as exc:
+        raise HTTPException(status_code=502, detail=f"Balasan LLM tidak sesuai format: {exc}") from exc
+    except Exception as exc:  # noqa: BLE001 - pesan penyedia diteruskan ke pengguna
+        raise HTTPException(status_code=502, detail=f"Permintaan ke LLM gagal: {exc}") from exc
 
 
 @router.post("/chat")

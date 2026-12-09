@@ -85,6 +85,7 @@ export const RemotionRoot = () => {
           cycleSpeed: 3
         }}
       />
+      {/* Render lama: keypointsFile & totalFrames dikirim lewat --props, Root.jsx tidak diubah. */}
       <Composition
         id="SignLLM"
         component={SignLLMVideo}
@@ -92,8 +93,10 @@ export const RemotionRoot = () => {
         fps={30}
         width={1920}
         height={1080}
+        calculateMetadata={({ props }) => ({ durationInFrames: Math.max(1, props.totalFrames) })}
         defaultProps={{
           word: 'HALLOSALAMATDATANG',
+          totalFrames: 402,
           keypointsFile: 'keypoints_20261207_104302_bdefhkopquxyz.json',
           backgroundType: 'gradient',
           backgroundColors: ['#0a0a0a', '#1a1a2e'],

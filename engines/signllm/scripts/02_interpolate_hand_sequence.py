@@ -31,9 +31,37 @@ def hand_orientation(keypoints):
     return float(n[2] / mag) if mag > 1e-9 else 0.0
 
 
-def hand_score(keypoints):
-    """10 = depan, 5 = samping, 0 = belakang. Sama dengan scoreVariantOrientation di retarget.js."""
+def label_conflict(keypoints, handedness):
+    """
+    True kalau label kanan/kiri MediaPipe bertentangan dengan geometri tangan.
+    Jari dan ibu jari selalu menekuk ke arah telapak; pada tangan kanan normal
+    cross(index MCP, pinky MCP) menunjuk ke sisi telapak, pada tangan kiri ke punggung.
+    Ambang 0.5 (tekukan / panjang 0->9): 95% tangan berlabel benar ada di atasnya.
+    """
+    kp = np.asarray(keypoints, dtype=np.float64)
+    n = np.cross(kp[5] - kp[0], kp[17] - kp[0])
+    unit = np.linalg.norm(kp[9] - kp[0])
+    if np.linalg.norm(n) < 1e-9 or unit < 1e-9:
+        return False
+    n /= np.linalg.norm(n)
+    flex = sum((kp[t] - kp[m]) @ n for t, m in ((8, 5), (12, 9), (16, 13), (20, 17)))
+    flex = (flex + (kp[4] - kp[2]) @ n) / unit
+    return abs(flex) > 0.5 and (flex > 0) != (handedness == 'Right')
+
+
+def hand_score(keypoints, handedness):
+    """
+    10 = telapak avatar menghadap kamera, 5 = samping, 0 = punggung tangan.
+    Tangan kiri adalah cerminan tangan kanan, jadi tanda normalnya dibalik; tanpa ini
+    tangan kiri yang membelakangi dinilai "depan". Label yang salah membuat telapak
+    ter-render terbalik dari foto, jadi dinilai 0.
+    (retarget.js scoreVariantOrientation hanya memakai pembalikan kiri, untuk studio lama.)
+    """
+    if label_conflict(keypoints, handedness):
+        return 0.0
     z = hand_orientation(keypoints)
+    if handedness == 'Left':
+        z = -z
     if z < -0.3:
         return 10.0
     return 5.0 if abs(z) < 0.3 else 0.0
@@ -41,7 +69,7 @@ def hand_score(keypoints):
 
 def score_variant(variant):
     """Rata-rata skor hadap semua tangan valid di varian; -999 kalau tidak ada tangan."""
-    scores = [hand_score(h['keypoints']) for h in variant.get('hands', [])
+    scores = [hand_score(h['keypoints'], h.get('handedness')) for h in variant.get('hands', [])
               if _valid_hand(h.get('keypoints')) is not None]
     return sum(scores) / len(scores) if scores else -999.0
 
@@ -117,7 +145,7 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
                 elif h == 'Left' and left is None:
                     left = arr
             if right is not None and left is not None:
-                score = (hand_score(right) + hand_score(left)) / 2
+                score = (hand_score(right, 'Right') + hand_score(left, 'Left')) / 2
                 if best is None or score > best[0]:
                     best = (score, {'right': right, 'left': left, 'source': variant.get('source', '')})
         if best:
@@ -152,7 +180,7 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
                 h = hd.get('handedness', '')
                 if arr is None or h not in ('Right', 'Left'):
                     continue
-                key = (hand_score(arr), h == prefer)
+                key = (hand_score(arr, h), h == prefer)
                 if best is None or key > best[0]:
                     best = (key, arr, h, variant.get('source', ''))
         if best is None:

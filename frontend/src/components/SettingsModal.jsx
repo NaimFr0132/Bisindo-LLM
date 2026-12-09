@@ -2,19 +2,13 @@ import React, { useState } from 'react';
 
 export const STORAGE_KEY = 'bisindo_llm_settings';
 
+export const EMPTY_SETTINGS = { provider: 'openai', apiKey: '', baseUrl: '', model: '' };
+
 export function loadLlmSettings() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { provider: 'openai', apiKey: '', baseUrl: '', model: '' };
-    return {
-      provider: 'openai',
-      apiKey: '',
-      baseUrl: '',
-      model: '',
-      ...JSON.parse(raw),
-    };
+    return { ...EMPTY_SETTINGS, ...JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}') };
   } catch {
-    return { provider: 'openai', apiKey: '', baseUrl: '', model: '' };
+    return EMPTY_SETTINGS;
   }
 }
 

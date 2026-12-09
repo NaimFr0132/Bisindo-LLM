@@ -8,32 +8,30 @@ import re
 import shutil
 import subprocess
 import sys
+import uuid
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Optional
 
-from pathlib import Path
-
-from config import EXPORTS_DIR, HAND_MODEL_DIR, RENDERER_DIR, RENDERER_PUBLIC, ROOT_JSX, TEMP_DIR
+import config
+from config import EXPORTS_DIR, HAND_MODEL_DIR, RENDERER_DIR, RENDERER_PUBLIC, TEMP_DIR
 from services.keypoints import TWO_HAND_LETTERS, build_frames_from_text
 
 # Satu render Remotion sekaligus: render memakai CPU penuh, antrean lebih cepat dari paralel.
 _render_lock = asyncio.Lock()
 
 
-async def render_3d(frames: list[dict[str, Any]], uid: str) -> Path:
+async def _remotion(composition: str, props_data: dict[str, Any], uid: str, *extra: str) -> Path:
     """
-    Render avatar tangan 3D (komposisi Isyara3D) ke storage/exports/{uid}.mp4.
-    Frame dikirim lewat --props, jadi Root.jsx tidak diubah dan render tidak saling tertukar.
+    Render satu komposisi ke storage/exports/{uid}.mp4. Data dikirim lewat --props,
+    jadi Root.jsx tidak pernah diubah dan render tidak saling tertukar.
     """
     props = TEMP_DIR / f"{uid}_props.json"
     out = EXPORTS_DIR / f"{uid}.mp4"
-    props.write_text(json.dumps({"frames": frames}), encoding="utf-8")
+    props.write_text(json.dumps(props_data), encoding="utf-8")
     cmd = [
-        "npx", "remotion", "render", "src/index.jsx", "Isyara3D", str(out),
-        f"--props={props}",
-        f"--public-dir={HAND_MODEL_DIR}",
-        "--gl=angle",
-        "--log=error",
+        "npx", "remotion", "render", "src/index.jsx", composition, str(out),
+        f"--props={props}", *extra, "--log=error",
     ]
     try:
         async with _render_lock:
@@ -54,38 +52,21 @@ async def render_3d(frames: list[dict[str, Any]], uid: str) -> Path:
     return out
 
 
+async def render_3d(frames: list[dict[str, Any]], uid: str) -> Path:
+    """Render avatar tangan 3D (komposisi Isyara3D) ke storage/exports/{uid}.mp4."""
+    return await _remotion("Isyara3D", {"frames": frames}, uid, f"--public-dir={HAND_MODEL_DIR}", "--gl=angle")
+
+
 def make_uid(word: str) -> str:
+    """YYYYMMDD_HHMMSS_<KATA>_<acak>: akhiran acak mencegah dua render di detik yang sama saling timpa."""
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     clean = re.sub(r"[^A-Z]", "", word.upper()) or "SESSION"
-    return f"{ts}_{clean[:16]}"
+    return f"{ts}_{clean[:16]}_{uuid.uuid4().hex[:6]}"
 
 
-def patch_root_jsx(keypoints_filename: str, total_frames: int) -> None:
-    """Arahkan komposisi SignLLM di Root.jsx ke file keypoint & durasi baru."""
-    src = ROOT_JSX.read_text(encoding="utf-8")
-    pattern = re.compile(r'(<Composition\s+id="SignLLM"[\s\S]*?/>)', re.MULTILINE)
-    m = pattern.search(src)
-    if not m:
-        raise RuntimeError("Blok komposisi SignLLM tidak ditemukan di Root.jsx")
-    block = m.group(1)
-    block = re.sub(
-        r"durationInFrames=\{\d+\}", f"durationInFrames={{{total_frames}}}", block, count=1
-    )
-    block = re.sub(
-        r"keypointsFile:\s*'[^']*'", f"keypointsFile: '{keypoints_filename}'", block, count=1
-    )
-    ROOT_JSX.write_text(src[: m.start(1)] + block + src[m.end(1) :], encoding="utf-8")
-
-
-def _run_render(output_path: str) -> subprocess.CompletedProcess:
-    cmd = ["npx", "remotion", "render", "src/index.jsx", "SignLLM", output_path]
-    return subprocess.run(
-        cmd,
-        cwd=str(RENDERER_DIR),
-        capture_output=True,
-        text=True,
-        shell=(sys.platform == "win32"),
-    )
+def video_path(path: Path) -> str:
+    """Lokasi file relatif terhadap root repo, mis. storage/exports/xxx.mp4."""
+    return path.relative_to(config.BASE_DIR).as_posix()
 
 
 async def export_video(
@@ -134,27 +115,27 @@ async def export_video(
         "frames": frames,
     }
 
+    # Komposisi SignLLM membaca keypoint lewat staticFile, jadi salinannya harus ada di public/.
     RENDERER_PUBLIC.mkdir(parents=True, exist_ok=True)
     kp_public_path.write_text(json.dumps(payload), encoding="utf-8")
     shutil.copy2(kp_public_path, kp_output_path)
+    try:
+        final_mp4 = await _remotion(
+            "SignLLM",
+            {"word": clean_word, "keypointsFile": kp_filename, "totalFrames": total_frames},
+            uid,
+        )
+    finally:
+        kp_public_path.unlink(missing_ok=True)
 
-    patch_root_jsx(kp_filename, total_frames)
-
-    out_mp4_public = RENDERER_PUBLIC / f"{uid.lower()}_signllm.mp4"
-    final_mp4 = EXPORTS_DIR / f"{uid}.mp4"
-
-    proc = await asyncio.to_thread(_run_render, str(out_mp4_public))
-    if proc.returncode != 0 or not out_mp4_public.exists():
-        tail = (proc.stderr or proc.stdout or "")[-1000:]
-        raise RuntimeError(f"Render Remotion gagal: {tail}")
-
-    shutil.copy2(out_mp4_public, final_mp4)
     return {
         "uid": uid,
         "word": clean_word,
         "total_frames": total_frames,
-        "video_url": f"/storage/exports/{uid}.mp4",
-        "keypoints_url": f"/storage/exports/{uid}_keypoints.json",
+        "video_url": f"/storage/exports/{final_mp4.name}",
+        "video_path": video_path(final_mp4),
+        "keypoints_url": f"/storage/exports/{kp_output_path.name}",
+        "keypoints_path": video_path(kp_output_path),
     }
 
 
@@ -168,8 +149,8 @@ async def compile_from_frames(
     Menggunakan FFmpeg untuk compile image sequence jadi MP4.
     """
     import base64
-    from pathlib import Path
-    
+
+
     if not frames:
         raise ValueError("Tidak ada frame untuk dikompilasi")
     
@@ -224,6 +205,7 @@ async def compile_from_frames(
             "total_frames": len(frames),
             "video_url": f"/storage/exports/{uid}.mp4",
             "mp4_url": f"/storage/exports/{uid}.mp4",
+            "video_path": video_path(output_mp4),
         }
     
     finally:

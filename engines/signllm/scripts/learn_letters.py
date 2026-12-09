@@ -30,6 +30,8 @@ DEFAULT_BUNDLE = HERE.parent / 'bisindo_keypoints_all.json'
 DEFAULT_MEMORY = ROOT / 'storage' / 'memory' / 'learned_variants.json'
 DEFAULT_DATASET = ROOT / 'apps' / 'renderer' / 'public' / 'bisindo' / 'images'
 TARGET = 10.0  # semua tangan menghadap depan
+# Naik setiap rumus hand_score berubah. v2: tangan kiri tidak lagi dinilai terbalik.
+SCORE_VERSION = 2
 
 
 def letter_score(bundle, letter):
@@ -37,17 +39,22 @@ def letter_score(bundle, letter):
     res = _interp.load_letter_from_bundle(bundle, letter)
     if res is None:
         return None
-    hands = [h for h in (res['right'], res['left']) if h is not None]
+    hands = [(h, side) for h, side in ((res['right'], 'Right'), (res['left'], 'Left')) if h is not None]
     if letter in _interp.TWO_HAND_LETTERS and len(hands) < 2:
         return None  # huruf dua tangan wajib punya dua tangan
-    return sum(_interp.hand_score(h) for h in hands) / len(hands)
+    return sum(_interp.hand_score(h, side) for h, side in hands) / len(hands)
 
 
 def load_memory(path):
     path = Path(path)
     if not path.exists():
-        return {'letters': {}, 'experiments': [], 'tried': {}}
-    return {'tried': {}, **json.loads(path.read_text(encoding='utf-8'))}
+        return {'letters': {}, 'experiments': [], 'tried': {}, 'score_version': SCORE_VERSION}
+    memory = {'tried': {}, **json.loads(path.read_text(encoding='utf-8'))}
+    if memory.get('score_version') != SCORE_VERSION:
+        # Foto yang "sudah dicoba" dinilai dengan rumus lama: coba lagi. Varian & eksperimen tetap.
+        memory['tried'] = {}
+        memory['score_version'] = SCORE_VERSION
+    return memory
 
 
 def save_memory(path, memory):
@@ -63,7 +70,7 @@ def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATAS
     bundle: bundle yang sudah berisi varian memori (supaya skor 'sebelum' jujur).
     Mengembalikan daftar laporan per huruf.
     """
-    extractor = import_module('01_extract_hand_landmarks').HandKeypointExtractor()
+    extractor = None  # MediaPipe dimuat hanya kalau ada foto yang belum dicoba
     memory = load_memory(memory_path)
     reports = []
     try:
@@ -82,6 +89,8 @@ def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATAS
             elif not photos:
                 report['note'] = 'semua foto dataset untuk huruf ini sudah dicoba'
             else:
+                if extractor is None:
+                    extractor = import_module('01_extract_hand_landmarks').HandKeypointExtractor()
                 best = None
                 for img in photos:
                     report['tried'] += 1
@@ -107,11 +116,13 @@ def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATAS
                 else:
                     report['note'] = 'tidak ada foto yang lebih baik'
                 memory['tried'][letter] = sorted(tried)
-            memory['experiments'].append(report)
+                memory['experiments'].append(report)  # hanya percobaan nyata yang dicatat
             reports.append(report)
     finally:
-        extractor.close()
-    save_memory(memory_path, memory)
+        if extractor is not None:
+            extractor.close()
+    if extractor is not None or not Path(memory_path).exists():
+        save_memory(memory_path, memory)
     return reports
 
 

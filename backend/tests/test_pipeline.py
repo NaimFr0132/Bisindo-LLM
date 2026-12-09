@@ -13,7 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import config  # noqa: E402
-from services import assistant, chat, conversations, keypoints  # noqa: E402
+from services import assistant, chat, conversations, exporter, keypoints, planner  # noqa: E402
 from services.plan import PlanError, parse_reply  # noqa: E402
 
 
@@ -82,6 +82,26 @@ class FramesTest(unittest.TestCase):
         ]}}}
         self.assertEqual(keypoints.load_letter_from_bundle(bundle, "I")["source"], "front")
 
+    def test_left_hand_is_scored_as_mirror_of_right(self):
+        # Tangan kiri telapak-depan = cerminan x dari tangan kanan telapak-depan.
+        right_front = hand(True, "Right")["keypoints"]
+        left_front = [[-x, y, z] for x, y, z in right_front]
+        self.assertEqual(keypoints.hand_score(right_front, "Right"), 10.0)
+        self.assertEqual(keypoints.hand_score(left_front, "Left"), 10.0)
+        self.assertEqual(keypoints.hand_score(right_front, "Left"), 0.0)  # kiri membelakangi
+
+    def test_mislabeled_hand_scores_zero(self):
+        # Tangan kanan telapak-depan dengan jari menekuk ke telapak (ke arah kamera, z negatif).
+        kp = [[0.0, 0.0, 0.0] for _ in range(21)]
+        kp[5], kp[9], kp[17] = [0.3, -1, 0], [0, -1, 0], [-0.3, -1, 0]  # ibu jari di sisi +x
+        for tip, mcp in ((8, 5), (12, 9), (16, 13), (20, 17)):
+            kp[tip] = [kp[mcp][0], -1.2, -0.6]
+        kp[2], kp[4] = [0.4, -0.3, 0], [0.3, -0.5, -0.5]
+        self.assertEqual(keypoints.hand_score(kp, "Right"), 10.0)
+        mirrored = [[-x, y, z] for x, y, z in kp]
+        self.assertEqual(keypoints.hand_score(mirrored, "Left"), 10.0)
+        self.assertEqual(keypoints.hand_score(mirrored, "Right"), 0.0)  # label salah
+
 
 class MemoryTest(unittest.TestCase):
     def test_learned_variants_join_the_bundle(self):
@@ -111,6 +131,53 @@ class ProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chat.provider_for_key("AIzaXYZ"), "gemini")
 
 
+class PlannerTest(unittest.IsolatedAsyncioTestCase):
+    async def test_llm_failure_is_raised_not_replaced(self):
+        with mock.patch.object(planner, "ask_llm", mock.AsyncMock(side_effect=RuntimeError("HTTP 401"))):
+            with self.assertRaises(RuntimeError):
+                await planner.plan_gesture("halo", "k", "auto")
+        for raw in ("bukan json", json.dumps({"corrected": "halo"})):
+            with mock.patch.object(planner, "ask_llm", mock.AsyncMock(return_value=(raw, "groq", "m"))):
+                with self.subTest(raw=raw), self.assertRaises(PlanError):
+                    await planner.plan_gesture("halo", "k", "auto")
+
+    async def test_any_provider_key_is_routed_by_ask_llm(self):
+        hosts = []
+
+        async def fake_post(self, url, **kw):
+            hosts.append(url)
+            raise RuntimeError("stop")
+
+        for key, host in (("sk-ant-x", "api.anthropic.com"), ("gsk_x", "api.groq.com"),
+                          ("AIzaX", "generativelanguage"), ("sk-or-x", "openrouter.ai")):
+            with mock.patch("httpx.AsyncClient.post", fake_post), self.assertRaises(RuntimeError):
+                await planner.plan_gesture("halo", key, "auto")
+            self.assertIn(host, hosts[-1])
+
+
+class ExporterTest(unittest.IsolatedAsyncioTestCase):
+    async def test_export_uses_props_and_never_touches_root_jsx(self):
+        before = config.ROOT_JSX.read_text(encoding="utf-8")
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            Path(cmd[5]).write_bytes(b"mp4")  # cmd[5] = file keluaran
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.multiple(exporter, EXPORTS_DIR=Path(tmp), RENDERER_PUBLIC=Path(tmp) / "pub", TEMP_DIR=Path(tmp)), \
+                mock.patch.object(config, "BASE_DIR", Path(tmp).parent), \
+                mock.patch.object(exporter.subprocess, "run", fake_run):
+            out = await exporter.export_video("HAI")
+            self.assertTrue((Path(tmp) / Path(out["video_path"]).name).exists())
+        self.assertEqual(config.ROOT_JSX.read_text(encoding="utf-8"), before)
+        self.assertEqual(calls[0][4], "SignLLM")
+        self.assertTrue(any(a.startswith("--props=") for a in calls[0]))
+        self.assertTrue(out["video_path"].endswith(".mp4"))
+        self.assertNotEqual(exporter.make_uid("HAI"), exporter.make_uid("HAI"))
+
+
 class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -134,6 +201,30 @@ class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg["role"], "notice")
         self.assertEqual(msg["log"]["status"], "invalid_plan")
         self.assertIn('"1"', msg["log"]["raw_llm"])
+
+    async def test_weak_letter_is_relearned_before_render(self):
+        async def fake_render(frames, uid):
+            return Path(self.tmp.name) / f"{uid}.mp4"
+
+        async def fake_learn(letters, log):
+            log["learning"] = [{"letter": "H", "tried": 3}]
+            return "Hasil belajar"
+
+        def meta(score):
+            return ("H", [[]], [{"letter": "H", "facing_score": score}])
+
+        learn = mock.AsyncMock(side_effect=fake_learn)
+        builds = mock.Mock(side_effect=[meta(5.0), meta(10.0), meta(5.0), meta(5.0)])
+        with mock.patch.object(assistant, "render_3d", fake_render), \
+                mock.patch.object(assistant, "_learn", learn), \
+                mock.patch.object(assistant, "build_frames_from_plan", builds):
+            fixed = (await self.run_message(reply([[("H", 600)]])))["messages"][1]["content"]
+            still = (await self.run_message(reply([[("H", 600)]])))["messages"][1]["content"]
+
+        self.assertEqual(learn.await_args_list[0].args[0], ["H"])
+        self.assertIn("Hasil belajar", fixed)
+        self.assertNotIn("tetap memakai", fixed)
+        self.assertIn("huruf H tetap memakai", still)
 
     async def test_video_message_is_saved_with_log_and_reloaded(self):
         async def fake_render(frames, uid):

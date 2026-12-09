@@ -183,5 +183,4 @@ cd engines/signllm
 py -3.11 make_video.py "hallo selamat datang"
 ```
 
-`engines/signllm/pipeline.py` dan `engines/signllm/README.md` adalah jalur DWPose/torch
-yang lebih lama lagi dan tidak dipakai.
+Hasilnya tersimpan di `storage/exports/<ID>.mp4` (lokasi lengkapnya dicetak di akhir).

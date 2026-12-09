@@ -14,7 +14,7 @@ from typing import Any, Optional
 import config
 from services import conversations
 from services.chat import ask_llm
-from services.exporter import render_3d
+from services.exporter import make_uid, render_3d, video_path
 from services.keypoints import FPS, build_frames_from_plan, get_bundle
 from services.plan import PlanError, parse_reply
 
@@ -27,16 +27,25 @@ def _weak_letters(meta: list[dict[str, Any]]) -> list[str]:
 
 async def _make_video(reply: dict[str, Any], log: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     clean, frames, meta = build_frames_from_plan(reply)
+    # Penilai sebelum render: huruf yang telapaknya belum menghadap depan dipelajari ulang
+    # dari dataset foto dulu; varian yang lebih baik disimpan ke memori lalu frame dibangun ulang.
+    weak = _weak_letters(meta)
+    learned = ""
+    if weak:
+        learned = await _learn(weak, log)
+        if not any(r["tried"] for r in log["learning"]):
+            learned = ""  # semua foto sudah pernah dicoba: tidak ada yang baru untuk dilaporkan
+        clean, frames, meta = build_frames_from_plan(reply)
+        weak = _weak_letters(meta)
     log["dataset"] = {
         "bundle": config.BUNDLE_PATH.name,
         "memory": config.MEMORY_PATH.name,
         "letters": meta,  # sumber varian (dataset atau learned:...), skor hadap, durasi per huruf
     }
-    uid = f"{time.strftime('%Y%m%d_%H%M%S')}_{clean[:16]}_{conversations.new_id()[:6]}"
     started = time.monotonic()
-    path = await render_3d(frames, uid)
+    path = await render_3d(frames, make_uid(clean))
     log["render_seconds"] = round(time.monotonic() - started, 1)
-    log["video_path"] = path.relative_to(config.BASE_DIR).as_posix()
+    log["video_path"] = video_path(path)
 
     video = {
         "url": f"/storage/exports/{path.name}",
@@ -47,20 +56,26 @@ async def _make_video(reply: dict[str, Any], log: dict[str, Any]) -> tuple[str, 
         "seconds": round(len(frames) / FPS, 1),
     }
     content = reply["response"]
-    weak = _weak_letters(meta)
+    if learned:
+        content += "\n\n" + learned
     if weak:
         content += (
-            f"\n\nCatatan: huruf {', '.join(weak)} belum sepenuhnya menghadap depan. "
-            f"Ketik \"pelajari huruf {' '.join(weak)}\" agar sistem mencari pose yang lebih baik dari dataset foto."
+            f"\n\nCatatan: huruf {', '.join(weak)} tetap memakai pose dengan punggung atau sisi tangan "
+            "menghadap kamera, karena tidak ada foto di dataset yang lebih baik."
         )
     return content, video
 
 
+# Dua permintaan yang belajar bersamaan bisa saling menimpa file memori.
+_learn_lock = asyncio.Lock()
+
+
 async def _learn(letters: list[str], log: dict[str, Any]) -> str:
     learn = import_module(config.LEARN_MODULE).learn  # MediaPipe dimuat hanya saat dibutuhkan
-    reports = await asyncio.to_thread(
-        learn, letters, get_bundle(), config.MEMORY_PATH, config.PHOTO_DATASET_DIR
-    )
+    async with _learn_lock:
+        reports = await asyncio.to_thread(
+            learn, letters, get_bundle(), config.MEMORY_PATH, config.PHOTO_DATASET_DIR
+        )
     log["learning"] = reports
     lines = [
         f"- {r['letter']}: skor {r['before']} -> {r['after']} ({r['tried']} foto dicoba, {r['note']})"
