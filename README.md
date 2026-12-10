@@ -260,37 +260,6 @@ py -3.11 make_video.py "hallo selamat datang"
 
 Hasilnya tersimpan di `storage/exports/<ID>.mp4`.
 
-## Admin
-
-Pengguna biasa tetap anonim. Akun hanya untuk owner dan admin.
-
-| Peran | Halaman | Bisa |
-|---|---|---|
-| `owner` | `/superadmin` | Membuat dan mencabut akun admin, membaca semua percakapan, dan membaca catatan tindakan |
-| `admin` | `/admin` | Membaca semua percakapan, termasuk percakapan lama tanpa pemilik |
-
-**1. Buat owner** (sekali, dari terminal di server; tidak bisa dari web):
-
-```bash
-py -3.11 backend/admin_cli.py create-owner
-```
-
-**2. Masuk sebagai owner** di `http://<server>/superadmin`. Saat pengembangan dengan `npm run dev`, alamatnya `http://localhost:5173/superadmin`.
-
-**3. Tambah admin:** tab **Admin**, isi username dan kata sandi, lalu klik **Buat akun admin**. Berikan username dan kata sandi itu ke admin lewat jalur pribadi. Admin masuk di `/admin`.
-
-**4. Cabut admin:** tombol **Cabut** di daftar admin. Sesinya langsung berakhir.
-
-Kalau akun owner masuk lewat `/admin`, atau admin masuk lewat `/superadmin`, halaman menunjukkan alamat yang benar. Izin tetap diperiksa di server, jadi admin tidak bisa memakai fitur owner walaupun membuka `/superadmin`.
-
-Keamanan:
-- Kata sandi minimal 10 karakter dan di-hash dengan scrypt.
-- Token sesi hanya disimpan sebagai hash SHA-256.
-- Sesi disimpan di cookie `HttpOnly` dan `SameSite=Strict`, berlaku 12 jam.
-- Login yang salah 5 kali dalam 15 menit dikunci sementara, sampai 15 menit lewat atau server dijalankan ulang.
-- Setiap tindakan admin dicatat di `storage/admin/audit.jsonl`.
-- Data admin ada di `storage/admin/` (diabaikan git). Folder ini perlu ikut dicadangkan.
-
 ## Project Structure
 
 ```text
