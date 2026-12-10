@@ -273,5 +273,5 @@ Rencana dari `alur.txt` dan status sejauh ini:
 
 ## License
 
-Hanya untuk belajar. Dilarang dipakai sebagai portofolio, dijual, atau di-clone lalu ditutup dan dijual ulang. Lihat [LICENSE](LICENSE).
+Proyek ini dilisensikan di bawah [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). Hanya untuk penggunaan nonkomersial. Lihat [LICENSE](LICENSE).
 Dataset BISINDO mengikuti lisensinya sendiri dan tidak disertakan di repo.
