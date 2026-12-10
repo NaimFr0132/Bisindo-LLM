@@ -1,0 +1,41 @@
+Lisensi Belajar ISYARA (ISYARA Learning-Only License)
+
+Hak Cipta (c) 2026 Naim Fakhrudin. Seluruh hak dilindungi.
+
+Proyek ini BUKAN perangkat lunak open source. Kode sumbernya dibuka hanya
+agar orang lain bisa membaca dan belajar darinya.
+
+1. Yang BOLEH
+   a. Membaca, mengunduh, dan menjalankan proyek ini di perangkat sendiri
+      untuk tujuan belajar pribadi.
+   b. Mengubah salinan pribadi untuk bereksperimen, selama hasilnya tidak
+      dibagikan atau dipublikasikan.
+   c. Mengutip potongan kecil kode untuk diskusi atau pembelajaran, dengan
+      menyebut nama pemilik hak cipta dan tautan ke repositori asli.
+
+2. Yang DILARANG
+   a. Memakai proyek ini, sebagian atau seluruhnya, sebagai portofolio,
+      tugas, skripsi, lomba, atau karya yang diakui sebagai milik sendiri.
+   b. Menjual, menyewakan, melisensikan ulang, atau memperoleh keuntungan
+      dalam bentuk apa pun dari proyek ini atau turunannya.
+   c. Menyalin (clone/fork) lalu menutup kode sumbernya, mengganti nama
+      atau merek, kemudian mendistribusikan atau menjualnya kembali.
+   d. Memakai proyek ini dalam produk atau layanan komersial, termasuk
+      layanan daring (SaaS).
+   e. Mendistribusikan ulang proyek ini atau turunannya ke publik tanpa izin
+      tertulis dari pemilik hak cipta.
+   f. Menghapus atau mengubah pemberitahuan hak cipta dan lisensi ini.
+
+3. Izin di luar ketentuan di atas hanya berlaku jika diberikan secara
+   tertulis oleh pemilik hak cipta.
+
+4. Pelanggaran terhadap salah satu ketentuan di atas otomatis mencabut
+   seluruh izin yang diberikan lisensi ini.
+
+5. Komponen pihak ketiga (pustaka, model, dataset BISINDO, dan file seperti
+   DESIGN.md) tetap mengikuti lisensinya masing-masing dan tidak diatur
+   oleh lisensi ini.
+
+6. PROYEK INI DISEDIAKAN "APA ADANYA", TANPA JAMINAN APA PUN. PEMILIK HAK
+   CIPTA TIDAK BERTANGGUNG JAWAB ATAS KERUGIAN YANG TIMBUL DARI PENGGUNAAN
+   PROYEK INI.

@@ -273,5 +273,5 @@ Rencana dari `alur.txt` dan status sejauh ini:
 
 ## License
 
-Belum ditentukan. Tambahkan file `LICENSE` setelah pemilik proyek memilih lisensi.
+Hanya untuk belajar. Dilarang dipakai sebagai portofolio, dijual, atau di-clone lalu ditutup dan dijual ulang. Lihat [LICENSE](LICENSE).
 Dataset BISINDO mengikuti lisensinya sendiri dan tidak disertakan di repo.
