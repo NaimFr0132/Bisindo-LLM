@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+import re
+
+from fastapi import APIRouter, Depends, Header, HTTPException
 
 from api.schemas import ChatRequest, CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest, ValidateKeyRequest
 from config import ROOT_JSX
-from services import conversations, exporter, planner
+from services import chat as chat_service, conversations, exporter, planner
 from services.assistant import handle_message
 from services.chat import ask_llm
 from services.keypoints import TWO_HAND_LETTERS, available_letters
@@ -16,9 +18,17 @@ from sessions import store as session_store
 router = APIRouter(prefix="/api")
 
 
+def client_id(x_isyara_client: str = Header(...)) -> str:
+    """ID acak browser (bukan akun). Dipakai untuk memisahkan riwayat antarpengguna."""
+    if not re.fullmatch(r"[0-9a-f]{32}", x_isyara_client):
+        raise HTTPException(status_code=400, detail="Header X-Isyara-Client tidak valid")
+    return x_isyara_client
+
+
 @router.get("/health")
-def health():
+async def health():
     return {
+        "local_llm": await chat_service.local_status(),
         "status": "ok",
         "letters": available_letters(),
         "two_hand_letters": sorted(TWO_HAND_LETTERS),
@@ -29,9 +39,7 @@ def health():
 @router.post("/plan")
 async def plan_gesture(req: PlanRequest):
     """Rencana gestur dari LLM. Gagal = error ke pengguna, tanpa rencana pengganti."""
-    key = (req.api_key or "").strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="Mohon masukkan API key terlebih dahulu di Pengaturan.")
+    key = (req.api_key or "").strip()  # kosong = AI lokal
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Teks tidak boleh kosong")
     try:
@@ -43,15 +51,13 @@ async def plan_gesture(req: PlanRequest):
 
 
 @router.post("/chat")
-async def chat(req: ChatRequest):
+async def chat(req: ChatRequest, client: str = Depends(client_id)):
     """Satu pesan chat: dijawab, atau dibuatkan video, lalu disimpan ke percakapan beserta log."""
-    key = (req.api_key or "").strip()
-    if not key:
-        raise HTTPException(status_code=400, detail="Mohon masukkan API key terlebih dahulu di Pengaturan.")
+    key = (req.api_key or "").strip()  # kosong = AI lokal
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong")
     return await handle_message(
-        req.conversation_id, req.message.strip(), key, req.provider, req.base_url, req.model
+        req.conversation_id, req.message.strip(), key, req.provider, req.base_url, req.model, client
     )
 
 
@@ -69,13 +75,13 @@ async def validate_key(req: ValidateKeyRequest):
 
 
 @router.get("/conversations")
-def list_conversations():
-    return {"conversations": conversations.list_all()}
+def list_conversations(client: str = Depends(client_id)):
+    return {"conversations": conversations.list_all(client)}
 
 
 @router.get("/conversations/{conv_id}")
-def get_conversation(conv_id: str):
-    conv = conversations.get(conv_id)
+def get_conversation(conv_id: str, client: str = Depends(client_id)):
+    conv = conversations.get(conv_id, client)
     if conv is None:
         raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan")
     return conv

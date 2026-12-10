@@ -340,7 +340,8 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+/* Hijau hanya untuk UI gelap lama; di .app-chat (latar terang/gelap sendiri) teks hover jadi tak terbaca */
+button:hover:not(:disabled):not(.app-chat button) {
   border-color: #00ff88;
   color: #00ff88;
 }
@@ -360,7 +361,7 @@ button.full {
   width: 100%;
 }
 
-button.active {
+button.active:not(.app-chat button) {
   border-color: #00ff88;
   color: #00ff88;
   background: rgba(0, 255, 136, 0.12);

@@ -675,6 +675,19 @@ body,
   outline-offset: 2px;
 }
 
+/* ---------- pergantian tema: lingkaran dari tombol (AppChat toggleTheme) ---------- */
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* Ke terang: snapshot gelap yang lama di atas, lalu menyusut ke tombol. */
+:root[data-theme-to='light']::view-transition-old(root) {
+  z-index: 1;
+}
+
 /* ---------- reduced motion (R-39) ---------- */
 
 @media (prefers-reduced-motion: reduce) {

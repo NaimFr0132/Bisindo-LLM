@@ -16,8 +16,24 @@ function initialTheme() {
   return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-async function getJson(url, options) {
-  const res = await fetch(url, options);
+const CLIENT_KEY = 'isyara_client';
+
+/** ID acak per browser (bukan akun), supaya riwayat chat tidak tercampur antarpengguna. */
+function clientId() {
+  let id = localStorage.getItem(CLIENT_KEY);
+  if (!/^[0-9a-f]{32}$/.test(id || '')) {
+    // getRandomValues, bukan randomUUID: randomUUID tidak ada di HTTP biasa (mis. akses lewat IP LAN).
+    id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem(CLIENT_KEY, id);
+  }
+  return id;
+}
+
+async function getJson(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    headers: { ...options.headers, 'X-Isyara-Client': clientId() },
+  });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const detail = Array.isArray(data.detail) ? data.detail.map((d) => d.msg).join('; ') : data.detail;
@@ -59,11 +75,54 @@ export default function AppChat() {
   const [llmSettings, setLlmSettings] = useState(() => loadLlmSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [theme, setTheme] = useState(initialTheme);
+  // Status AI lokal server: undefined = sedang dicek, null = gagal dicek.
+  const [localLlm, setLocalLlm] = useState(undefined);
+
+  useEffect(() => {
+    getJson('/api/health')
+      .then((h) => setLocalLlm(h.local_llm || null))
+      .catch(() => setLocalLlm(null));
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
   }, [theme]);
+
+  // Gelap melebar dari tombol; saat kembali ke terang, gelap menyusut lagi ke tombol.
+  const toggleTheme = (e) => {
+    const next = theme === 'dark' ? 'light' : 'dark';
+    const root = document.documentElement;
+    const apply = () => {
+      root.dataset.theme = next; // langsung, supaya snapshot "sesudah" sudah bertema baru
+      setTheme(next);
+    };
+    if (!document.startViewTransition || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      apply();
+      return;
+    }
+    const b = e.currentTarget.getBoundingClientRect();
+    const x = b.left + b.width / 2;
+    const y = b.top + b.height / 2;
+    const r = Math.hypot(Math.max(x, window.innerWidth - x), Math.max(y, window.innerHeight - y));
+    const grow = [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`];
+    const toDark = next === 'dark';
+    root.dataset.themeTo = next;
+    const t = document.startViewTransition(apply);
+    t.ready.then(() => {
+      root.animate(
+        { clipPath: toDark ? grow : [...grow].reverse() },
+        {
+          duration: 500,
+          easing: 'cubic-bezier(0.4, 0, 0.2, 1)',
+          pseudoElement: toDark ? '::view-transition-new(root)' : '::view-transition-old(root)',
+        },
+      );
+    });
+    t.finished.finally(() => {
+      if (root.dataset.themeTo === next) delete root.dataset.themeTo; // jangan hapus milik klik berikutnya
+    });
+  };
 
   const messagesEndRef = useRef(null);
 
@@ -111,12 +170,6 @@ export default function AppChat() {
     setInput('');
     const pending = localMessage('user', text);
     setMessages((prev) => [...prev, pending]);
-
-    if (!llmSettings.apiKey) {
-      setMessages((prev) => [...prev, localMessage('notice', 'Mohon masukkan API key terlebih dahulu di Pengaturan.')]);
-      setSettingsOpen(true);
-      return;
-    }
 
     setIsProcessing(true);
     try {
@@ -208,7 +261,7 @@ export default function AppChat() {
           <button
             type="button"
             className="settings-btn"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+            onClick={toggleTheme}
             aria-pressed={theme === 'dark'}
           >
             {theme === 'dark' ? 'Mode terang' : 'Mode gelap'}
@@ -217,9 +270,9 @@ export default function AppChat() {
             type="button"
             className="settings-btn"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Buka pengaturan API"
+            aria-label="Buka pengaturan lanjutan (API key untuk penelitian)"
           >
-            Pengaturan
+            Pengaturan lanjutan
           </button>
         </div>
       </header>
@@ -230,7 +283,8 @@ export default function AppChat() {
             <h1>Mulai percakapan, lalu minta videonya.</h1>
             <p>
               ISYARA menjawab pertanyaan biasa dan membuat video bahasa isyarat saat Anda
-              memintanya. Isi API key dulu lewat Pengaturan agar asisten bisa membalas.
+              memintanya. Langsung ketik pesan. API key hanya diperlukan untuk penelitian, lewat
+              Pengaturan lanjutan.
             </p>
             <ul className="chat-examples">
               {EXAMPLES.map((example) => (
@@ -302,7 +356,10 @@ export default function AppChat() {
           </div>
           {!llmSettings.apiKey && (
             <p className="chat-composer-note">
-              Belum ada API key. Buka Pengaturan untuk menambahkannya.
+              {localLlm === undefined && 'Memeriksa AI lokal'}
+              {localLlm === null && 'Status AI tidak diketahui'}
+              {localLlm?.ready && `Memakai AI lokal ISYARA (${localLlm.model})`}
+              {localLlm && !localLlm.ready && `AI lokal belum siap. ${localLlm.detail}`}
             </p>
           )}
         </div>

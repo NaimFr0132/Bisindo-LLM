@@ -32,6 +32,8 @@ DEFAULT_DATASET = ROOT / 'apps' / 'renderer' / 'public' / 'bisindo' / 'images'
 TARGET = 10.0  # semua tangan menghadap depan
 # Naik setiap rumus hand_score berubah. v2: tangan kiri tidak lagi dinilai terbalik.
 SCORE_VERSION = 2
+# Foto augmentasi hasil cermin kiri-kanan: isyaratnya ikut terbalik, jadi tidak boleh dipelajari.
+MIRRORED_PREFIXES = ('flip',)
 
 
 def letter_score(bundle, letter):
@@ -48,8 +50,8 @@ def letter_score(bundle, letter):
 def load_memory(path):
     path = Path(path)
     if not path.exists():
-        return {'letters': {}, 'experiments': [], 'tried': {}, 'score_version': SCORE_VERSION}
-    memory = {'tried': {}, **json.loads(path.read_text(encoding='utf-8'))}
+        return {'letters': {}, 'experiments': [], 'tried': {}, 'rejected': {}, 'score_version': SCORE_VERSION}
+    memory = {'tried': {}, 'rejected': {}, **json.loads(path.read_text(encoding='utf-8'))}
     if memory.get('score_version') != SCORE_VERSION:
         # Foto yang "sudah dicoba" dinilai dengan rumus lama: coba lagi. Varian & eksperimen tetap.
         memory['tried'] = {}
@@ -65,23 +67,48 @@ def save_memory(path, memory):
     os.replace(tmp, path)  # tulis atomik: memori tidak rusak kalau proses mati di tengah
 
 
-def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATASET, max_images=400):
+def apply_memory(bundle, memory):
+    """Bundle dataset + varian hasil belajar, tanpa varian yang ditolak pengguna."""
+    rejected = memory.get('rejected', {})
+    learned = memory.get('letters', {})
+    letters = {}
+    for letter, entry in bundle['letters'].items():
+        bad = set(rejected.get(letter, []))
+        variants = entry.get('variants', []) + learned.get(letter, [])
+        letters[letter] = {**entry, 'variants': [v for v in variants if v.get('source') not in bad]}
+    return {**bundle, 'letters': letters}
+
+
+def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATASET, max_images=400,
+          reject_current=False):
     """
     bundle: bundle yang sudah berisi varian memori (supaya skor 'sebelum' jujur).
+    reject_current: pengguna bilang huruf ini salah. Varian yang sedang dipakai ditolak dulu,
+    karena skor hadap tidak bisa mendeteksi pose terbalik atau keliru.
     Mengembalikan daftar laporan per huruf.
     """
     extractor = None  # MediaPipe dimuat hanya kalau ada foto yang belum dicoba
     memory = load_memory(memory_path)
+    changed = not Path(memory_path).exists()
     reports = []
     try:
         for letter in letters:
+            rejected = None
+            current = _interp.load_letter_from_bundle(bundle, letter) if reject_current else None
+            if current is not None:
+                rejected = current['source']
+                memory['rejected'].setdefault(letter, []).append(rejected)
+                changed = True
+                bundle = apply_memory(bundle, {'rejected': {letter: [rejected]}})
             before = letter_score(bundle, letter)
-            report = {'letter': letter, 'before': before, 'after': before, 'tried': 0,
+            report = {'letter': letter, 'before': before, 'after': before, 'tried': 0, 'rejected': rejected,
                       'source': None, 'at': datetime.now().isoformat(timespec='seconds')}
             tried = set(memory['tried'].get(letter, []))
             all_photos = sorted(Path(dataset_dir).glob(f'*/{letter}/*.jpg'))
             photos = [p for p in all_photos
-                      if p.relative_to(dataset_dir).as_posix() not in tried][:max_images]
+                      if p.relative_to(dataset_dir).as_posix() not in tried
+                      and not p.name.startswith(MIRRORED_PREFIXES)
+                      and f'learned:{p.name}' not in memory['rejected'].get(letter, [])][:max_images]
             if before is not None and before >= TARGET:
                 report['note'] = 'sudah menghadap depan'
             elif not all_photos:
@@ -89,6 +116,7 @@ def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATAS
             elif not photos:
                 report['note'] = 'semua foto dataset untuk huruf ini sudah dicoba'
             else:
+                changed = True
                 if extractor is None:
                     extractor = import_module('01_extract_hand_landmarks').HandKeypointExtractor()
                 best = None
@@ -121,17 +149,14 @@ def learn(letters, bundle, memory_path=DEFAULT_MEMORY, dataset_dir=DEFAULT_DATAS
     finally:
         if extractor is not None:
             extractor.close()
-    if extractor is not None or not Path(memory_path).exists():
+    if changed:
         save_memory(memory_path, memory)
     return reports
 
 
 def merged_bundle(bundle_path=DEFAULT_BUNDLE, memory_path=DEFAULT_MEMORY):
     bundle = json.loads(Path(bundle_path).read_text(encoding='utf-8'))
-    learned = load_memory(memory_path)['letters']
-    for letter, entry in bundle['letters'].items():
-        entry['variants'] = entry.get('variants', []) + learned.get(letter, [])
-    return bundle
+    return apply_memory(bundle, load_memory(memory_path))
 
 
 if __name__ == '__main__':

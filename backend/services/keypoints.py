@@ -6,7 +6,7 @@ import json
 from importlib import import_module
 from typing import Any, Optional
 
-from config import BUNDLE_PATH, INTERPOLATE_MODULE, MEMORY_PATH
+from config import BUNDLE_PATH, INTERPOLATE_MODULE, LEARN_MODULE, MEMORY_PATH
 
 FPS = 30
 
@@ -18,6 +18,7 @@ TWO_HAND_LETTERS: set[str] = _interp.TWO_HAND_LETTERS
 load_letter_from_bundle = _interp.load_letter_from_bundle
 build_sequence = _interp.build_sequence
 hand_score = _interp.hand_score
+apply_memory = import_module(LEARN_MODULE).apply_memory
 
 
 def load_memory() -> dict[str, Any]:
@@ -37,12 +38,7 @@ def get_bundle() -> dict[str, Any]:
 
     mtime = MEMORY_PATH.stat().st_mtime if MEMORY_PATH.exists() else 0.0
     if _merged_cache is None or _merged_cache[0] != mtime:
-        learned = load_memory().get("letters", {})
-        letters = {
-            k: {**v, "variants": v.get("variants", []) + learned.get(k, [])}
-            for k, v in _bundle_cache.get("letters", {}).items()
-        }
-        _merged_cache = (mtime, {**_bundle_cache, "letters": letters})
+        _merged_cache = (mtime, apply_memory(_bundle_cache, load_memory()))
     return _merged_cache[1]
 
 
@@ -118,15 +114,13 @@ def ms_to_frames(ms: int) -> int:
 def build_frames_from_plan(plan: dict[str, Any]) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]]]:
     """
     Frame dari rencana LLM yang sudah divalidasi (lihat services.plan).
-    Jeda antarkata = tangan menahan huruf terakhir kata itu selama pause_ms.
+    Jeda antarkata = tangan menahan huruf terakhir kata itu selama pause_ms milik kata itu.
     """
-    pause = round(plan["pause_ms"] * FPS / 1000)
     specs: list[tuple[str, Optional[int]]] = []
-    words = plan["words"]
-    for wi, word in enumerate(words):
+    for word in plan["words"]:
         for li, item in enumerate(word["letters"]):
             hold = ms_to_frames(item["hold_ms"])
-            if li == len(word["letters"]) - 1 and wi < len(words) - 1:
-                hold += pause
+            if li == len(word["letters"]) - 1:
+                hold += round(word["pause_ms"] * FPS / 1000)
             specs.append((item["letter"], hold))
     return _build(specs, ms_to_frames(plan["transition_ms"]), "smooth", "Right")

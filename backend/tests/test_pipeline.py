@@ -10,20 +10,29 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import config  # noqa: E402
-from services import assistant, chat, conversations, exporter, keypoints, planner  # noqa: E402
+from services import assistant, chat, context, conversations, exporter, keypoints, planner  # noqa: E402
 from services.plan import PlanError, parse_reply  # noqa: E402
 
 
+A = "a" * 32
+B = "b" * 32
+
+
 def reply(words, pause=400, transition=450, **extra):
+    """pause: satu angka untuk semua celah, atau daftar jeda per kata."""
+    pauses = pause if isinstance(pause, list) else [pause] * len(words)
     return json.dumps({
         "action": "generate_video",
         "response": "Baik.",
-        "corrected": "hai",
-        "words": [{"letters": [{"letter": c, "hold_ms": ms} for c, ms in w]} for w in words],
-        "pause_ms": pause,
+        # Default: teks koreksi sama dengan ejaan kata, supaya pemeriksaan ejaan backend cocok.
+        "corrected": " ".join("".join(c for c, _ in w) for w in words).lower(),
+        "words": [{"letters": [{"letter": c, "hold_ms": ms} for c, ms in w], "pause_ms": p}
+                  for w, p in zip(words, pauses)],
         "transition_ms": transition,
         **extra,
     })
@@ -37,10 +46,33 @@ def hand(facing_front, side):
 
 
 class PlanTest(unittest.TestCase):
+    def test_letters_come_from_corrected_text_and_llm_spelling_is_logged(self):
+        # Qwen 4B sungguhan mengeja "selamat" sebagai SELAT; video harus tetap SELAMAT.
+        raw = reply([[("S", 600), ("E", 600), ("L", 600), ("A", 600), ("T", 600)], [("P", 800)]],
+                    corrected="Selamat, pagi!")
+        plan = parse_reply(raw)
+        self.assertEqual([w["text"] for w in plan["words"]], ["SELAMAT", "PAGI"])
+        self.assertEqual(plan["words"][1]["letters"][0], {"letter": "P", "hold_ms": 800})  # hold LLM dipakai
+        self.assertEqual(plan["words"][0]["letters"][4], {"letter": "M", "hold_ms": 600})  # huruf yang LLM lewatkan
+        self.assertEqual([w["pause_ms"] for w in plan["words"]], [400, 0])
+        self.assertEqual(plan["spelling"], {
+            "match": False,
+            "llm": ["SELAT", "P"],
+            "backend": ["SELAMAT", "PAGI"],
+        })
+
+    def test_spelling_match_is_logged(self):
+        plan = parse_reply(reply([[("H", 600), ("A", 600)], [("I", 900)]]))
+        self.assertIs(plan["spelling"]["match"], True)
+
+    def test_word_count_mismatch_is_rejected(self):
+        with self.assertRaisesRegex(PlanError, "jumlah kata"):
+            parse_reply(reply([[("H", 600), ("A", 600)]], corrected="halo semua"))
+
     def test_valid_plan_is_normalized(self):
         plan = parse_reply("```json\n" + reply([[("H", 600), ("A", 600)], [("I", 900)]]) + "\n```")
         self.assertEqual([w["text"] for w in plan["words"]], ["HA", "I"])
-        self.assertEqual(plan["pause_ms"], 400)
+        self.assertEqual([w["pause_ms"] for w in plan["words"]], [400, 0])  # kata terakhir tanpa jeda
 
     def test_invalid_plans_fail_instead_of_falling_back(self):
         bad = [
@@ -53,10 +85,11 @@ class PlanTest(unittest.TestCase):
             reply([[("H", 50)]]),
             reply([[("H", True)]]),
             reply([]),
-            reply([[("H", 600)]], pause=-1),
+            reply([[("H", 600)], [("I", 600)]], pause=-1),
+            reply([[("H", 600)], [("I", 600)]], pause=[None, 0]),  # jeda kata non-terakhir hilang
             reply([[("A", 600)] * 61]),
             json.dumps({"action": "generate_video", "response": "x", "words": [{"letters": [{"letter": "A", "hold_ms": 600}]}],
-                        "pause_ms": 400, "transition_ms": 450}),  # 'corrected' hilang
+                        "transition_ms": 450}),  # 'corrected' hilang
         ]
         for raw in bad:
             with self.subTest(raw=raw[:60]), self.assertRaises(PlanError):
@@ -74,6 +107,11 @@ class FramesTest(unittest.TestCase):
         for f in frames:
             for side in ("right_hand", "left_hand"):
                 self.assertIn(len(f[side] or [0] * 21), (21,))
+
+    def test_each_word_gap_follows_its_own_pause(self):
+        plan = parse_reply(reply([[("A", 600)], [("B", 600)], [("C", 600)]], pause=[200, 1000, 0]))
+        _, _, meta = keypoints.build_frames_from_plan(plan)
+        self.assertEqual([m["hold_frames"] for m in meta], [18 + 6, 18 + 30, 18])
 
     def test_best_facing_variant_wins(self):
         bundle = {"letters": {"I": {"variants": [
@@ -114,6 +152,130 @@ class MemoryTest(unittest.TestCase):
                 variants = keypoints.get_bundle()["letters"]["I"]["variants"]
             keypoints._merged_cache = None
         self.assertEqual(variants[-1]["source"], "learned:x.jpg")
+
+    def test_user_rejection_drops_current_variant_and_mirrored_photos_are_skipped(self):
+        learn_mod = __import__("importlib").import_module(config.LEARN_MODULE)
+        bundle = {"letters": {"I": {"variants": [
+            {"source": "front", "hands": [hand(True, "Right")]},
+            {"source": "side", "hands": [hand(False, "Right")]},
+        ]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            mem, photos = Path(tmp) / "learned.json", Path(tmp) / "img"
+            (photos / "train" / "I").mkdir(parents=True)
+            (photos / "train" / "I" / "flip001.jpg").write_bytes(b"")  # cermin: tidak boleh dicoba
+            [r] = learn_mod.learn(["I"], bundle, mem, photos, reject_current=True)
+            saved = learn_mod.load_memory(mem)
+        self.assertEqual(r["rejected"], "front")
+        self.assertEqual(r["tried"], 0)
+        self.assertEqual(saved["rejected"], {"I": ["front"]})
+        left = learn_mod.apply_memory(bundle, saved)["letters"]["I"]["variants"]
+        self.assertEqual([v["source"] for v in left], ["side"])
+
+
+class LocalLlmTest(unittest.IsolatedAsyncioTestCase):
+    """Tanpa API key: Qwen di Ollama server (endpoint native supaya num_ctx terkirim)."""
+
+    @staticmethod
+    def fake_post(calls, status=200, body=None, exc=None):
+        async def post(self, url, **kw):
+            calls.append({"url": url, "json": kw.get("json"), "timeout": self.timeout.read})
+            if exc:
+                raise exc
+            return httpx.Response(status, json=body if body is not None else {"message": {"content": "{}"}},
+                                  request=httpx.Request("POST", url))
+        return post
+
+    async def test_local_payload(self):
+        calls = []
+        with mock.patch("httpx.AsyncClient.post", self.fake_post(calls)):
+            result = await chat.ask_llm("halo", "")
+        self.assertEqual(result, ("{}", "lokal", "qwen3.5:4b"))
+        [c] = calls
+        self.assertEqual(c["url"], "http://127.0.0.1:11434/api/chat")
+        body = c["json"]
+        self.assertEqual(body["model"], "qwen3.5:4b")
+        self.assertIs(body["stream"], False)
+        self.assertEqual(body["format"], "json")
+        self.assertIs(body["think"], False)
+        self.assertEqual(body["options"]["num_ctx"], 8192)
+        self.assertEqual(c["timeout"], 180)  # muat model pertama kali bisa > 60 detik
+
+    async def test_local_unreachable_message(self):
+        err = httpx.ConnectError("refused", request=httpx.Request("POST", "http://x"))
+        with mock.patch("httpx.AsyncClient.post", self.fake_post([], exc=err)), \
+                self.assertRaisesRegex(RuntimeError, "AI lokal belum aktif di server"):
+            await chat.ask_llm("halo", "  ")
+
+    async def test_local_model_missing_message(self):
+        post = self.fake_post([], status=404, body={"error": "model 'qwen3.5:4b' not found"})
+        with mock.patch("httpx.AsyncClient.post", post), \
+                self.assertRaisesRegex(RuntimeError, "ollama pull qwen3.5:4b"):
+            await chat.ask_llm("halo", "")
+
+    async def test_local_timeout_message(self):
+        err = httpx.ReadTimeout("", request=httpx.Request("POST", "http://x"))
+        with mock.patch("httpx.AsyncClient.post", self.fake_post([], exc=err)), \
+                self.assertRaisesRegex(RuntimeError, "AI lokal terlalu lama merespons"):
+            await chat.ask_llm("halo", "")
+
+    async def _host_for(self, research):
+        calls = []
+        post = self.fake_post(calls, exc=RuntimeError("stop"))
+        with mock.patch.object(config, "RESEARCH_MODE", research, create=True), \
+                mock.patch("httpx.AsyncClient.post", post), self.assertRaises(RuntimeError):
+            await chat.ask_llm("halo", "sk-proj-x", "openai", "http://169.254.169.254/x")
+        return calls[0]["url"]
+
+    async def test_public_mode_ignores_base_url(self):
+        self.assertIn("api.openai.com", await self._host_for(False))
+
+    async def test_research_mode_uses_base_url(self):
+        self.assertIn("169.254.169.254", await self._host_for(True))
+
+
+class RoutesTest(unittest.IsolatedAsyncioTestCase):
+    def client(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        return TestClient(app)
+
+    def test_chat_without_key_reaches_assistant(self):
+        from api import routes
+        handle = mock.AsyncMock(return_value={"conversation_id": "x", "messages": []})
+        with mock.patch.object(routes, "handle_message", handle):
+            resp = self.client().post("/api/chat", json={"message": "halo"}, headers={"X-Isyara-Client": A})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(handle.await_args.args[2], "")  # api_key kosong = AI lokal
+
+    def test_health_reports_local_llm(self):
+        status = {"ready": False, "model": "qwen3.5:4b",
+                  "detail": "AI lokal belum aktif di server. Admin perlu menjalankan Ollama."}
+        with mock.patch.object(chat, "local_status", mock.AsyncMock(return_value=status), create=True):
+            body = self.client().get("/api/health").json()
+        self.assertIs(body["local_llm"]["ready"], False)
+        self.assertIn("letters", body)  # field lama tetap ada
+
+    async def test_local_status_matches_model_tag(self):
+        async def get(self, url, **kw):
+            return httpx.Response(200, json={"models": [{"name": "qwen3.5:4b"}]}, request=httpx.Request("GET", url))
+        with mock.patch("httpx.AsyncClient.get", get):
+            status = await chat.local_status()
+        self.assertEqual(status, {"ready": True, "model": "qwen3.5:4b", "detail": ""})
+
+    async def test_local_status_survives_non_json_reply(self):
+        async def get(self, url, **kw):
+            return httpx.Response(200, text="<html>bukan ollama</html>", request=httpx.Request("GET", url))
+        with mock.patch("httpx.AsyncClient.get", get):
+            status = await chat.local_status()
+        self.assertIs(status["ready"], False)
+
+    async def test_local_status_when_ollama_down(self):
+        async def get(self, url, **kw):
+            raise httpx.ConnectError("refused", request=httpx.Request("GET", url))
+        with mock.patch("httpx.AsyncClient.get", get):
+            status = await chat.local_status()
+        self.assertIs(status["ready"], False)
+        self.assertIn("AI lokal belum aktif", status["detail"])
 
 
 class ProviderTest(unittest.IsolatedAsyncioTestCase):
@@ -178,6 +340,374 @@ class ExporterTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(exporter.make_uid("HAI"), exporter.make_uid("HAI"))
 
 
+class OwnershipTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dirs = mock.patch.object(config, "CONVERSATIONS_DIR", Path(self.tmp.name))
+        self.dirs.start()
+
+    def tearDown(self):
+        self.dirs.stop()
+        self.tmp.cleanup()
+
+    def new(self, client, title="hai"):
+        return conversations.append(None, title, [conversations.message("user", title)], client)
+
+    def test_other_client_conversation_is_hidden(self):
+        conv_id = self.new(A)
+        self.assertIsNotNone(conversations.get(conv_id, A))
+        self.assertIsNone(conversations.get(conv_id, B))
+        self.assertEqual(conversations.list_all(B), [])
+        # Menulis ke id milik orang lain membuat percakapan baru, bukan menimpa.
+        other = conversations.append(conv_id, "x", [conversations.message("user", "x")], B)
+        self.assertNotEqual(other, conv_id)
+        self.assertEqual(len(conversations.get(conv_id, A)["messages"]), 1)
+
+    def test_twenty_one_sessions_keep_newest_twenty(self):
+        first = self.new(A, "pertama")
+        for i in range(20):
+            with mock.patch.object(conversations, "now", return_value=f"2026-12-11T00:00:{i:02d}"):
+                self.new(A, f"s{i}")
+        self.assertEqual(len(conversations.list_all(A)), 20)
+        self.assertIsNone(conversations.get(first, A))
+
+    def test_reads_wait_for_writer_lock(self):
+        # Windows: os.replace gagal kalau file sedang dibuka pembaca lain, jadi pembaca ikut mengunci.
+        import threading
+        self.new(A)
+        done = threading.Event()
+        with conversations._lock:
+            t = threading.Thread(target=lambda: (conversations.list_all(A), done.set()))
+            t.start()
+            self.assertFalse(done.wait(0.3))
+        t.join(2)
+        self.assertTrue(done.is_set())
+
+    def test_legacy_conversation_without_client_is_hidden(self):
+        legacy = Path(self.tmp.name) / ("c" * 32 + ".json")
+        legacy.write_text(json.dumps({"id": "c" * 32, "title": "lama", "messages": []}))
+        self.assertEqual(conversations.list_all(A), [])
+        self.assertIsNone(conversations.get("c" * 32, A))
+        self.assertTrue(legacy.exists())
+
+    def test_bad_client_header_rejected(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        client = TestClient(app)
+        self.assertEqual(client.get("/api/conversations", headers={"X-Isyara-Client": "../x"}).status_code, 400)
+        self.assertIn(client.get("/api/conversations").status_code, (400, 422))
+        self.assertEqual(list(Path(self.tmp.name).iterdir()), [])
+
+
+class ContextTest(unittest.IsolatedAsyncioTestCase):
+    @staticmethod
+    def conv(n, size=80):
+        msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"{i:02d}" + "x" * (size - 2)}
+                for i in range(n)]
+        return {"messages": msgs}
+
+    @staticmethod
+    def tokens(history):
+        return sum(len(m["content"]) // 4 for m in history)
+
+    def test_summary_reply_in_code_fence_is_parsed(self):
+        # Penyedia API sering membungkus JSON dengan pagar ```json.
+        self.assertEqual(assistant.parse_summary('```json\n{"summary": "RINGKAS"}\n```'), "RINGKAS")
+        with self.assertRaises(ValueError):
+            assistant.parse_summary('{"summary": ""}')
+
+    def test_history_skips_notices_and_marks_videos(self):
+        out = context.as_history([
+            {"role": "user", "content": "halo"},
+            {"role": "assistant", "content": "Baik.", "video": {"word": "HALO"}},
+            {"role": "notice", "content": "err"},
+        ])
+        self.assertEqual(out, [
+            {"role": "user", "content": "halo"},
+            {"role": "assistant", "content": "Baik.\n[video dibuat: HALO]"},
+        ])
+
+    def test_failed_exchange_is_dropped_whole(self):
+        # Pesan pengguna yang dibalas error tidak boleh tersisa: LLM akan menjawabnya lagi.
+        out = context.as_history([
+            {"role": "user", "content": "buatkan video halo"},
+            {"role": "notice", "content": "Balasan LLM tidak sesuai format"},
+            {"role": "user", "content": "apa itu BISINDO?"},
+            {"role": "assistant", "content": "Bahasa isyarat."},
+        ])
+        self.assertEqual([m["content"] for m in out], ["apa itu BISINDO?", "Bahasa isyarat."])
+
+    async def test_short_conversation_sent_whole(self):
+        summarize = mock.AsyncMock()
+        history, info = await context.build(self.conv(4, 20), "x", 1000, summarize)
+        summarize.assert_not_awaited()
+        self.assertEqual(len(history), 4)
+        self.assertEqual(info, {})
+
+    async def test_current_user_message_not_duplicated(self):
+        conv = {"messages": [{"role": "user", "content": "lama"}, {"role": "user", "content": "baru"}]}
+        history, _ = await context.build(conv, "baru", 1000, mock.AsyncMock())
+        self.assertEqual(history, [{"role": "user", "content": "lama"}])
+
+    async def test_long_conversation_is_summarized(self):
+        summarize = mock.AsyncMock(return_value="RINGKAS")
+        history, info = await context.build(self.conv(10), "x", 100, summarize)
+        summarize.assert_awaited_once()
+        self.assertIn("RINGKAS", history[0]["content"])
+        self.assertEqual(history[0]["role"], "system")
+        self.assertGreater(info["summary_upto"], 0)
+        self.assertLessEqual(self.tokens(history), 100)
+        self.assertEqual(history[-1]["content"][:2], "09")  # pesan terbaru tetap utuh
+
+    async def test_existing_summary_is_reused(self):
+        conv = self.conv(4, 20) | {"summary": "LAMA", "summary_upto": 2}
+        history, _ = await context.build(conv, "x", 1000, mock.AsyncMock())
+        self.assertIn("LAMA", history[0]["content"])
+        self.assertEqual([m["content"][:2] for m in history[1:]], ["02", "03"])
+
+    async def test_summary_failure_is_logged_and_reply_continues(self):
+        history, info = await context.build(self.conv(10), "x", 100, mock.AsyncMock(side_effect=RuntimeError("x")))
+        self.assertEqual(info, {"summary_error": "x"})
+        self.assertTrue(history)
+        self.assertLessEqual(self.tokens(history), 100)
+
+    async def test_current_message_always_sent(self):
+        self.assertEqual(await context.build(self.conv(4), "y" * 400, 10, mock.AsyncMock()), ([], {}))
+
+    async def test_ask_llm_sends_history(self):
+        calls = []
+        with mock.patch("httpx.AsyncClient.post", LocalLlmTest.fake_post(calls)):
+            await chat.ask_llm("x", "", history=[{"role": "user", "content": "a"}])
+        msgs = calls[0]["json"]["messages"]
+        self.assertEqual(msgs[1], {"role": "user", "content": "a"})
+        self.assertEqual(msgs[-1], {"role": "user", "content": "x"})
+
+
+class AdminServiceTest(unittest.TestCase):
+    PW = "rahasia-panjang-1"
+
+    def setUp(self):
+        from services import admin
+        self.admin = admin
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dirs = mock.patch.object(config, "ADMIN_DIR", Path(self.tmp.name) / "admin", create=True)
+        self.dirs.start()
+        admin._failures.clear()
+
+    def tearDown(self):
+        self.dirs.stop()
+        self.tmp.cleanup()
+
+    def owner_and_admin(self):
+        self.admin.create_owner("pemilik", self.PW)
+        self.admin.create_admin("pemilik", "rekan", self.PW)
+
+    def test_owner_login_and_session(self):
+        self.admin.create_owner("pemilik", self.PW)
+        token = self.admin.login("pemilik", self.PW)
+        self.assertEqual(self.admin.session_user(token), {"username": "pemilik", "role": "owner"})
+        self.admin.logout(token)
+        self.assertIsNone(self.admin.session_user(token))
+        self.assertIsNone(self.admin.session_user(None))
+        with self.assertRaises(self.admin.AdminError):
+            self.admin.create_owner("kedua", self.PW)  # owner hanya satu, dari CLI
+
+    def test_owner_creates_admin_account(self):
+        self.owner_and_admin()
+        self.assertEqual([(u["username"], u["role"]) for u in self.admin.list_users()],
+                         [("pemilik", "owner"), ("rekan", "admin")])
+        self.assertEqual(self.admin.session_user(self.admin.login("rekan", self.PW))["role"], "admin")
+        for user, pw in (("rekan", self.PW), ("baru", "pendek"), ("Bad Name", self.PW)):
+            with self.subTest(user=user), self.assertRaises(self.admin.AdminError):
+                self.admin.create_admin("pemilik", user, pw)
+
+    def test_owner_cannot_be_removed(self):
+        self.owner_and_admin()
+        with self.assertRaises(self.admin.AdminError):
+            self.admin.remove_user("pemilik", "pemilik")
+        self.assertIn("pemilik", [u["username"] for u in self.admin.list_users()])
+
+    def test_removed_admin_session_dies(self):
+        self.owner_and_admin()
+        token = self.admin.login("rekan", self.PW)
+        self.assertEqual(self.admin.session_user(token)["role"], "admin")
+        self.admin.remove_user("pemilik", "rekan")
+        self.assertIsNone(self.admin.session_user(token))
+
+    def test_login_throttled(self):
+        self.admin.create_owner("pemilik", self.PW)
+        for _ in range(5):
+            with self.assertRaises(self.admin.AdminError):
+                self.admin.login("pemilik", "salah-salah-salah")
+        with self.assertRaises(self.admin.AdminError) as ctx:
+            self.admin.login("pemilik", self.PW)
+        self.assertTrue(getattr(ctx.exception, "throttled", False))
+
+    def test_secrets_not_stored_in_plaintext(self):
+        self.owner_and_admin()
+        session = self.admin.login("pemilik", self.PW)
+        blob = "".join(p.read_text(encoding="utf-8") for p in config.ADMIN_DIR.iterdir())
+        for secret in (self.PW, session):
+            self.assertNotIn(secret, blob)
+
+    def test_short_password_and_bad_username_rejected(self):
+        for user, pw in (("pemilik", "pendek"), ("Bad Name!", self.PW), ("ab", self.PW)):
+            with self.subTest(user=user), self.assertRaises(self.admin.AdminError):
+                self.admin.create_owner(user, pw)
+
+    def test_reads_wait_for_writer_lock(self):
+        # Windows: os.replace gagal kalau file sedang dibuka pembaca lain.
+        import threading
+        self.admin.create_owner("pemilik", self.PW)
+        done = threading.Event()
+        with self.admin._lock:
+            t = threading.Thread(target=lambda: (self.admin.list_users(), done.set()))
+            t.start()
+            self.assertFalse(done.wait(0.3))
+        t.join(2)
+        self.assertTrue(done.is_set())
+
+    def test_parallel_logins_cannot_bypass_throttle(self):
+        import threading, time as _time
+        self.admin.create_owner("pemilik", self.PW)
+        real = self.admin._hash_password
+        def slow(pw, salt):
+            _time.sleep(0.05)
+            return real(pw, salt)
+        results = []
+        def attempt():
+            try:
+                self.admin.login("pemilik", "salah-salah-salah")
+            except self.admin.AdminError as exc:
+                results.append(exc.throttled)
+        with mock.patch.object(self.admin, "_hash_password", slow):
+            threads = [threading.Thread(target=attempt) for _ in range(12)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(results.count(False), 5)  # hanya 5 tebakan sungguhan
+
+    def test_unknown_user_still_hashes(self):
+        # Waktu respons sama untuk username ada atau tidak (tidak bisa ditebak lewat timing).
+        with mock.patch.object(self.admin, "_hash_password", wraps=self.admin._hash_password) as h:
+            with self.assertRaises(self.admin.AdminError):
+                self.admin.login("tidakada", "salah-salah-salah")
+        self.assertEqual(h.call_count, 1)
+
+    def test_junk_usernames_do_not_grow_state(self):
+        self.admin.create_owner("pemilik", self.PW)
+        for i in range(30):
+            with self.assertRaises(self.admin.AdminError):
+                self.admin.login(f"acak{i}", "salah-salah-salah")
+        self.assertNotIn("login_failed", [e["action"] for e in self.admin.read_audit()])
+        with mock.patch.object(self.admin.time, "monotonic", return_value=self.admin.time.monotonic() + 3600):
+            with self.assertRaises(self.admin.AdminError):
+                self.admin.login("acak-baru", "salah-salah-salah")
+        self.assertEqual(list(self.admin._failures), ["acak-baru"])  # yang kedaluwarsa dibuang
+
+    def test_audit_records_actions(self):
+        self.owner_and_admin()
+        self.admin.remove_user("pemilik", "rekan")
+        actions = [e["action"] for e in self.admin.read_audit()]
+        self.assertEqual(actions[0], "remove_user")  # terbaru di depan
+        for a in ("create_owner", "create_admin"):
+            self.assertIn(a, actions)
+
+
+class AdminApiTest(unittest.TestCase):
+    PW = "rahasia-panjang-1"
+
+    def setUp(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        from services import admin
+        self.admin = admin
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.dirs = mock.patch.multiple(config, ADMIN_DIR=root / "admin", CONVERSATIONS_DIR=root)
+        self.dirs.start()
+        admin._failures.clear()
+        admin.create_owner("pemilik", self.PW)
+        self.app = app
+        self.client = TestClient(app)
+
+    def tearDown(self):
+        self.dirs.stop()
+        self.tmp.cleanup()
+
+    def login(self, client, user="pemilik"):
+        return client.post("/api/admin/login", json={"username": user, "password": self.PW})
+
+    def make_admin(self):
+        from fastapi.testclient import TestClient
+        self.login(self.client)
+        self.assertEqual(self.client.post("/api/admin/users", json={"username": "rekan", "password": self.PW}).status_code, 200)
+        other = TestClient(self.app)
+        self.assertEqual(self.login(other, "rekan").status_code, 200)
+        return other
+
+    def test_login_sets_httponly_cookie(self):
+        resp = self.login(self.client)
+        self.assertEqual(resp.json(), {"username": "pemilik", "role": "owner"})
+        cookie = resp.headers["set-cookie"].lower()
+        self.assertIn("isyara_admin=", cookie)
+        self.assertIn("httponly", cookie)
+        self.assertIn("samesite=strict", cookie)
+        self.assertEqual(self.client.get("/api/admin/me").json()["permissions"],
+                         sorted(self.admin.ROLES["owner"]))
+
+    def test_wrong_password_401(self):
+        resp = self.client.post("/api/admin/login", json={"username": "pemilik", "password": "salah-salah-1"})
+        self.assertEqual(resp.status_code, 401)
+
+    def test_anonymous_gets_401(self):
+        for path in ("/api/admin/me", "/api/admin/users", "/api/admin/conversations", "/api/admin/audit"):
+            self.assertEqual(self.client.get(path).status_code, 401, path)
+
+    def test_admin_cannot_manage_admins(self):
+        other = self.make_admin()
+        self.assertEqual(other.get("/api/admin/conversations").status_code, 200)
+        for method, path in (("get", "/api/admin/users"), ("post", "/api/admin/users"),
+                             ("get", "/api/admin/audit"),
+                             ("delete", "/api/admin/users/pemilik")):
+            self.assertEqual(getattr(other, method)(path).status_code, 403, path)
+
+    def test_full_admin_flow(self):
+        other = self.make_admin()
+        self.assertEqual(other.get("/api/admin/me").json()["role"], "admin")
+        self.assertEqual(self.client.delete("/api/admin/users/rekan").status_code, 200)
+        self.assertEqual(other.get("/api/admin/me").status_code, 401)
+        self.assertEqual(self.client.delete("/api/admin/users/pemilik").status_code, 400)
+
+    def test_duplicate_admin_400(self):
+        self.login(self.client)
+        resp = self.client.post("/api/admin/users", json={"username": "pemilik", "password": self.PW})
+        self.assertEqual(resp.status_code, 400)
+
+    @unittest.skipUnless((config.FRONTEND_DIR / "dist" / "index.html").exists(), "frontend belum di-build")
+    def test_admin_pages_served(self):
+        for path in ("/admin", "/superadmin"):
+            resp = self.client.get(path)
+            self.assertEqual(resp.status_code, 200, path)
+            self.assertIn('id="root"', resp.text)
+
+    def test_admin_sees_legacy_conversation(self):
+        legacy = {"id": "c" * 32, "title": "lama", "messages": [{"role": "user", "content": "hai"}]}
+        (Path(self.tmp.name) / ("c" * 32 + ".json")).write_text(json.dumps(legacy))
+        self.login(self.client)
+        listed = self.client.get("/api/admin/conversations").json()
+        self.assertEqual([(c["id"], c["client_id"]) for c in listed], [("c" * 32, None)])
+        self.assertEqual(self.client.get(f"/api/admin/conversations/{'c' * 32}").json()["title"], "lama")
+        self.assertEqual(self.client.get(f"/api/admin/conversations/{'d' * 32}").status_code, 404)
+        self.assertEqual(self.admin.read_audit()[0]["action"], "view_conversation")
+
+    def test_logout_clears_session(self):
+        self.login(self.client)
+        self.assertEqual(self.client.post("/api/admin/logout").status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/me").status_code, 401)
+
+
 class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -190,7 +720,7 @@ class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
 
     async def run_message(self, raw, conv_id=None):
         with mock.patch.object(assistant, "ask_llm", mock.AsyncMock(return_value=(raw, "openai", "m1"))):
-            return await assistant.handle_message(conv_id, "buatkan video hai", "k", "openai", "", "")
+            return await assistant.handle_message(conv_id, "buatkan video hai", "k", "openai", "", "", A)
 
     async def test_invalid_plan_is_reported_and_logged_without_render(self):
         render = mock.AsyncMock()
@@ -206,7 +736,7 @@ class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
         async def fake_render(frames, uid):
             return Path(self.tmp.name) / f"{uid}.mp4"
 
-        async def fake_learn(letters, log):
+        async def fake_learn(letters, log, reject_current=False):
             log["learning"] = [{"letter": "H", "tried": 3}]
             return "Hasil belajar"
 
@@ -243,10 +773,10 @@ class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([m["letter"] for m in log["dataset"]["letters"]], ["H", "A", "I"])
         self.assertTrue(log["video_path"].endswith(".mp4"))
 
-        conv = conversations.get(out["conversation_id"])
+        conv = conversations.get(out["conversation_id"], A)
         self.assertEqual(again["conversation_id"], out["conversation_id"])
         self.assertEqual([m["role"] for m in conv["messages"]], ["user", "assistant", "user", "assistant"])
-        self.assertEqual(conversations.list_all()[0]["id"], out["conversation_id"])
+        self.assertEqual(conversations.list_all(A)[0]["id"], out["conversation_id"])
         self.assertIsNone(conversations.get("../../etc"))
 
 

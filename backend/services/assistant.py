@@ -12,11 +12,16 @@ from importlib import import_module
 from typing import Any, Optional
 
 import config
-from services import conversations
+from services import context, conversations
 from services.chat import ask_llm
 from services.exporter import make_uid, render_3d, video_path
 from services.keypoints import FPS, build_frames_from_plan, get_bundle
-from services.plan import PlanError, parse_reply
+from services.plan import PlanError, loads_json, parse_reply
+
+SUMMARY_PROMPT = (
+    "Ringkas percakapan berikut dalam bahasa Indonesia, maksimal 150 kata. Sebutkan kata atau huruf "
+    'yang sudah dibuatkan video dan keluhan pengguna. Balas JSON {"summary": "..."}.'
+)
 
 FULL_FACING = 10.0
 
@@ -66,19 +71,30 @@ async def _make_video(reply: dict[str, Any], log: dict[str, Any]) -> tuple[str, 
     return content, video
 
 
+def parse_summary(raw: str) -> str:
+    """Teks ringkasan dari balasan LLM. ValueError (PlanError) kalau kosong atau bukan bentuk {"summary": "..."}."""
+    data = loads_json(raw)
+    summary = data.get("summary") if isinstance(data, dict) else None
+    if not isinstance(summary, str) or not summary.strip():
+        raise PlanError("ringkasan kosong atau bukan teks")
+    return summary.strip()
+
+
 # Dua permintaan yang belajar bersamaan bisa saling menimpa file memori.
 _learn_lock = asyncio.Lock()
 
 
-async def _learn(letters: list[str], log: dict[str, Any]) -> str:
+async def _learn(letters: list[str], log: dict[str, Any], reject_current: bool = False) -> str:
     learn = import_module(config.LEARN_MODULE).learn  # MediaPipe dimuat hanya saat dibutuhkan
     async with _learn_lock:
         reports = await asyncio.to_thread(
-            learn, letters, get_bundle(), config.MEMORY_PATH, config.PHOTO_DATASET_DIR
+            learn, letters, get_bundle(), config.MEMORY_PATH, config.PHOTO_DATASET_DIR,
+            reject_current=reject_current,
         )
     log["learning"] = reports
     lines = [
-        f"- {r['letter']}: skor {r['before']} -> {r['after']} ({r['tried']} foto dicoba, {r['note']})"
+        (f"- {r['letter']}: varian {r['rejected']} ditolak. " if r.get("rejected") else f"- {r['letter']}: ")
+        + f"skor {r['before']} -> {r['after']} ({r['tried']} foto dicoba, {r['note']})"
         for r in reports
     ]
     return "Hasil belajar dari dataset foto (disimpan di memori, tetap dipakai walau API diganti):\n" + "\n".join(lines)
@@ -91,9 +107,10 @@ async def handle_message(
     provider: Optional[str],
     base_url: Optional[str],
     model: Optional[str],
+    client_id: str,
 ) -> dict[str, Any]:
     user_msg = conversations.message("user", text)
-    conv_id = conversations.append(conversation_id, text, [user_msg])
+    conv_id = conversations.append(conversation_id, text, [user_msg], client_id)
 
     log: dict[str, Any] = {
         "original_text": text,
@@ -107,14 +124,27 @@ async def handle_message(
     }
     role, content, video = "assistant", "", None
     try:
-        raw, log["provider"], log["model"] = await ask_llm(text, api_key, provider, base_url, model)
+        async def summarize(older: list[dict[str, str]]) -> str:
+            lines = "\n".join(f"{m['role']}: {m['content']}" for m in older)
+            raw_summary, _, _ = await ask_llm(lines, api_key, provider, base_url, model, system=SUMMARY_PROMPT)
+            return parse_summary(raw_summary)
+
+        conv = conversations.get(conv_id, client_id)
+        history, info = await context.build(conv, text, context.budget(api_key), summarize)
+        if "summary_upto" in info:
+            conversations.set_summary(conv_id, info["summary"], info["summary_upto"])
+        log.update(info)
+        raw, log["provider"], log["model"] = await ask_llm(
+            text, api_key, provider, base_url, model, history=history
+        )
         log["raw_llm"] = raw
         reply = parse_reply(raw)
         log["plan"] = reply
         if reply["action"] == "generate_video":
             content, video = await _make_video(reply, log)
         elif reply["action"] == "learn_letters":
-            content = reply["response"] + "\n\n" + await _learn(reply["letters"], log)
+            # Pengguna yang bilang hurufnya salah: varian yang sedang dipakai ditolak dulu.
+            content = reply["response"] + "\n\n" + await _learn(reply["letters"], log, reject_current=True)
         else:
             content = reply["response"]
     except PlanError as exc:
@@ -130,5 +160,5 @@ async def handle_message(
     if video:
         extra["video"] = video
     reply_msg = conversations.message(role, content, **extra)
-    conversations.append(conv_id, text, [reply_msg])
+    conversations.append(conv_id, text, [reply_msg], client_id)
     return {"conversation_id": conv_id, "messages": [user_msg, reply_msg]}

@@ -17,6 +17,9 @@ venv/
 .env
 .env.*
 .claude/settings.local.json
+# Folder kerja agen (ledger, paket review); rencana & desain ada di docs/.
+.superpowers/
+docs/
 .vscode/
 .idea/
 *.log
@@ -37,6 +40,11 @@ storage/temporary/*
 !storage/temporary/.gitkeep
 # Riwayat chat berisi data pengguna.
 storage/conversations/
+# Backup memori belajar (salinan manual sebelum perubahan besar).
+storage/memory/*.backup*.json
+# Akun admin (hash kata sandi) dan kontribusi pengguna: data pribadi, jangan masuk repo.
+storage/admin/
+storage/contributions/
 
 # --- Dataset foto (1,4 GB) & salinannya -----------------------------------
 # Unduh/taruh sendiri, lihat README bagian "Dataset foto".

@@ -13,6 +13,7 @@ Struktur repo yang diasumsikan:
 """
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -55,3 +56,17 @@ if str(SIGNLLM_SCRIPTS) not in sys.path:
 
 INTERPOLATE_MODULE = "02_interpolate_hand_sequence"
 LEARN_MODULE = "learn_letters"
+
+# AI lokal default (Ollama) untuk pengguna tanpa API key. Diubah lewat env tanpa menyentuh kode.
+LOCAL_LLM_URL = os.environ.get("ISYARA_LOCAL_URL", "http://127.0.0.1:11434")
+LOCAL_LLM_MODEL = os.environ.get("ISYARA_LOCAL_MODEL", "qwen3.5:4b")
+LOCAL_NUM_CTX = 8192  # GPU 6 GB; Ollama memotong diam-diam di atas num_ctx
+API_CONTEXT_TOKENS = 100_000  # anggaran konteks penyedia API
+MAX_SESSIONS = 20  # percakapan per client (browser)
+
+# Admin & peninjau (tahap 3). Folder dibuat services.admin saat pertama menulis.
+ADMIN_DIR = STORAGE_DIR / "admin"
+ADMIN_SESSION_HOURS = 12
+MIN_PASSWORD = 10
+# Mode publik (default) mengabaikan base_url kiriman pengguna supaya server tidak jadi proxy (SSRF).
+RESEARCH_MODE = os.environ.get("ISYARA_RESEARCH_MODE") == "1"

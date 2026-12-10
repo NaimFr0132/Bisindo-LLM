@@ -16,8 +16,10 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from fastapi import FastAPI  # noqa: E402
+from fastapi.responses import FileResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
+from api.admin_routes import router as admin_router  # noqa: E402
 from api.routes import router as api_router  # noqa: E402
 from api.ws import router as ws_router  # noqa: E402
 from config import ASSETS_HAND3D, EXPORTS_DIR, FRONTEND_DIR, SESSIONS_DIR, TEMP_DIR  # noqa: E402
@@ -28,6 +30,7 @@ app = FastAPI(title="BISINDO 3D SignLLM API", version="1.0.0")
 # jadi situs lain tidak bisa memakai API ini dari browser.
 
 app.include_router(api_router)
+app.include_router(admin_router)
 app.include_router(ws_router)
 
 # Artefak: sesi rekaman & hasil ekspor.
@@ -40,4 +43,10 @@ app.mount("/assets/hand3d", StaticFiles(directory=str(ASSETS_HAND3D)), name="han
 
 # Frontend hasil build (opsional): npm run build dari root lalu buka :8000/
 if (FRONTEND_DIR / "dist").exists():
+    # Halaman admin adalah rute frontend (SPA): sajikan index.html, React yang memilih tampilannya.
+    @app.get("/admin", include_in_schema=False)
+    @app.get("/superadmin", include_in_schema=False)
+    def admin_page() -> FileResponse:
+        return FileResponse(FRONTEND_DIR / "dist" / "index.html")
+
     app.mount("/", StaticFiles(directory=str(FRONTEND_DIR / "dist"), html=True), name="web")

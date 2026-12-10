@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 import httpx
+
+import config
 
 from services.plan import HOLD_MS, MAX_LETTERS, PAUSE_MS, TRANSITION_MS
 
@@ -15,21 +17,26 @@ Balas HANYA dengan satu objek JSON valid, tanpa markdown, sesuai salah satu bent
 {{"action": "generate_video",
   "response": "<kalimat singkat untuk pengguna>",
   "corrected": "<teks yang diminta setelah typo diperbaiki, huruf kecil>",
-  "words": [{{"letters": [{{"letter": "H", "hold_ms": 600}}, {{"letter": "A", "hold_ms": 600}}]}}],
-  "pause_ms": 400,
+  "words": [{{"letters": [{{"letter": "H", "hold_ms": 600}}, {{"letter": "A", "hold_ms": 600}}], "pause_ms": 500}},
+            {{"letters": [{{"letter": "I", "hold_ms": 600}}]}}],
   "transition_ms": 450}}
 Aturan:
 - Hanya teks yang ingin dieja, tanpa kata perintah seperti "buatkan video".
 - Perbaiki typo bahasa Indonesia (mis. "hallo" -> "halo"), tulis angka sebagai kata.
 - Setiap "letter" tepat satu huruf kapital A-Z. Buang tanda baca. Satu objek di "words" per kata.
 - hold_ms {HOLD_MS[0]}-{HOLD_MS[1]} (biasanya 600; 750-850 untuk huruf mirip M, N, U, V, K, P).
-- pause_ms {PAUSE_MS[0]}-{PAUSE_MS[1]} adalah jeda antarkata, transition_ms {TRANSITION_MS[0]}-{TRANSITION_MS[1]} adalah perpindahan antarhuruf.
+- pause_ms {PAUSE_MS[0]}-{PAUSE_MS[1]} di tiap kata (kecuali kata terakhir) adalah jeda setelah kata itu.
+  Tentukan per kata, jangan disamakan: lebih panjang di akhir frasa/kalimat atau setelah koma,
+  lebih pendek di antara kata yang menyatu (mis. "selamat datang").
+- "transition_ms" WAJIB ada, satu angka {TRANSITION_MS[0]}-{TRANSITION_MS[1]} di tingkat atas objek (bukan di dalam "words"),
+  yaitu lama perpindahan antarhuruf untuk seluruh video.
 - Total maksimal {MAX_LETTERS} huruf. Kalau lebih, pakai bentuk 2 dan minta teks yang lebih pendek.
 
 2. Percakapan biasa (mis. "apa itu BISINDO?"):
 {{"action": "chat", "response": "<jawaban ramah dan singkat>"}}
 
-3. Pengguna minta huruf tertentu diperbaiki atau dipelajari ulang karena tangannya tidak menghadap ke depan atau kurang jelas:
+3. Pengguna bilang huruf tertentu salah, terbalik, tidak menghadap ke depan, atau kurang jelas, dan minta diperbaiki
+   (pose huruf itu akan ditolak dan dicari ulang dari dataset foto). Kalau hurufnya tidak disebut, pakai bentuk 2 dan tanyakan hurufnya:
 {{"action": "learn_letters", "letters": ["F", "N"], "response": "<kalimat singkat>"}}"""
 
 PROVIDER_CANDIDATES: list[tuple[str, str, str]] = [
@@ -103,11 +110,55 @@ async def _call_openai_compat(
     return choices[0].get("message", {}).get("content") or ""
 
 
+async def _call_ollama(
+    client: httpx.AsyncClient,
+    messages: list[dict[str, str]],
+    temperature: float,
+) -> str:
+    model = config.LOCAL_LLM_MODEL
+    endpoint = f"{config.LOCAL_LLM_URL.rstrip('/')}/api/chat"
+    try:
+        resp = await client.post(
+            endpoint,
+            json={
+                "model": model,
+                "messages": messages,
+                "stream": False,
+                "format": "json",
+                "think": False,  # mode berpikir Qwen lambat dan tidak dibutuhkan untuk JSON rencana
+                "options": {"num_ctx": config.LOCAL_NUM_CTX, "temperature": temperature},
+            },
+        )
+    except httpx.ConnectError as exc:
+        raise RuntimeError("AI lokal belum aktif di server. Admin perlu menjalankan Ollama.") from exc
+    except httpx.TimeoutException as exc:  # pesan bawaan httpx sering kosong
+        raise RuntimeError("AI lokal terlalu lama merespons. Coba lagi sebentar lagi.") from exc
+    if resp.status_code == 404:
+        raise RuntimeError(f"Model {model} belum diunduh di server. Admin perlu menjalankan: ollama pull {model}")
+    if resp.is_error:
+        raise RuntimeError(f"HTTP {resp.status_code} ({endpoint}): {_extract_provider_error(resp)}")
+    return resp.json().get("message", {}).get("content") or ""
+
+
+async def local_status() -> dict[str, Any]:
+    """Apakah Ollama terjangkau dan modelnya sudah diunduh. Untuk /api/health, bukan untuk pengguna."""
+    model = config.LOCAL_LLM_MODEL
+    try:
+        async with httpx.AsyncClient(timeout=2) as client:
+            resp = await client.get(f"{config.LOCAL_LLM_URL.rstrip('/')}/api/tags")
+        names = {m.get("name", "") for m in resp.json().get("models", [])} if resp.is_success else set()
+    except (httpx.HTTPError, ValueError, AttributeError):  # bukan Ollama atau balasan bukan JSON
+        return {"ready": False, "model": model, "detail": "AI lokal belum aktif di server. Admin perlu menjalankan Ollama."}
+    if model in names or f"{model}:latest" in names:
+        return {"ready": True, "model": model, "detail": ""}
+    return {"ready": False, "model": model, "detail": f"Model {model} belum diunduh. Admin perlu menjalankan: ollama pull {model}"}
+
+
 async def _call_anthropic(
     client: httpx.AsyncClient,
     api_key: str,
     system: str,
-    user_message: str,
+    messages: list[dict[str, str]],
     base_url: Optional[str],
     model: str,
     temperature: float,
@@ -125,8 +176,9 @@ async def _call_anthropic(
             "model": model,
             "max_tokens": 2048,
             "temperature": temperature,
-            "system": system,
-            "messages": [{"role": "user", "content": user_message}],
+            # Anthropic tidak menerima role system di messages: digabung ke system.
+            "system": "\n\n".join([system] + [m["content"] for m in messages if m["role"] == "system"]),
+            "messages": [m for m in messages if m["role"] != "system"],
         },
     )
     if resp.is_error:
@@ -143,18 +195,25 @@ async def ask_llm(
     model: Optional[str] = None,
     system: str = SYSTEM_PROMPT,
     temperature: float = 0.2,
+    history: Optional[list[dict[str, str]]] = None,
 ) -> tuple[str, str, str]:
     """Kirim satu pesan. Mengembalikan (teks_mentah, penyedia, model). Error jaringan/HTTP dilempar."""
+    turns = list(history or []) + [{"role": "user", "content": message}]
+    messages = [{"role": "system", "content": system}] + turns
+    if not (api_key or "").strip():
+        async with httpx.AsyncClient(timeout=180) as client:  # muat model pertama kali bisa > 60 detik
+            return await _call_ollama(client, messages, temperature), "lokal", config.LOCAL_LLM_MODEL
+
     name = (provider or "").strip().lower()
     if name in ("", "auto"):
         name = provider_for_key(api_key)
-    base_url = (base_url or "").strip()
+    base_url = (base_url or "").strip() if config.RESEARCH_MODE else ""
     model = (model or "").strip()
 
     async with httpx.AsyncClient(timeout=60) as client:
         if name == "anthropic":
             use_model = model or ANTHROPIC_MODEL
-            raw = await _call_anthropic(client, api_key, system, message, base_url, use_model, temperature)
+            raw = await _call_anthropic(client, api_key, system, turns, base_url, use_model, temperature)
             return raw, name, use_model
 
         cand = next((c for c in PROVIDER_CANDIDATES if c[0] == name), None)
@@ -162,6 +221,5 @@ async def ask_llm(
         if not url:
             raise RuntimeError(f"Penyedia '{name}' butuh Base URL di Pengaturan")
         use_model = model or (cand[2] if cand else "gpt-4o-mini")
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": message}]
         raw = await _call_openai_compat(client, url, api_key, use_model, messages, temperature)
         return raw, name, use_model

@@ -14,6 +14,7 @@ HOLD_MS = (200, 3000)
 PAUSE_MS = (0, 3000)
 TRANSITION_MS = (100, 1500)
 ACTIONS = ("chat", "generate_video", "learn_letters")
+DEFAULT_HOLD_MS = 600  # sama dengan "biasanya 600" di prompt, untuk huruf yang tidak dieja LLM
 
 
 class PlanError(ValueError):
@@ -39,8 +40,26 @@ def _text(obj: dict[str, Any], key: str) -> str:
     return value.strip()
 
 
-def parse_reply(raw: str) -> dict[str, Any]:
-    """Ubah teks balasan LLM menjadi rencana yang sudah diperiksa."""
+def _spell(corrected: str, llm_words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Huruf dipecah dari teks koreksi, bukan dari LLM: model kecil sering melewatkan huruf
+    (SELAMAT -> SELAT). Jeda per kata dan lama tahan huruf tetap keputusan LLM.
+    """
+    texts = [t for t in (re.sub(r"[^A-Z]", "", w.upper()) for w in corrected.split()) if t]
+    if len(texts) != len(llm_words):
+        raise PlanError(f"jumlah kata di 'corrected' ({len(texts)}) tidak sama dengan 'words' ({len(llm_words)})")
+    words = []
+    for text, llm in zip(texts, llm_words):
+        holds: dict[str, int] = {}
+        for item in llm["letters"]:
+            holds.setdefault(item["letter"], item["hold_ms"])
+        letters = [{"letter": c, "hold_ms": holds.get(c, DEFAULT_HOLD_MS)} for c in text]
+        words.append({"text": text, "letters": letters, "pause_ms": llm["pause_ms"]})
+    return words
+
+
+def loads_json(raw: str) -> Any:
+    """JSON dari balasan LLM; pagar ```json hanya pembungkus. PlanError kalau bukan JSON."""
     text = raw.strip()
     # Pagar ```json ... ``` hanya pembungkus, isinya tetap diperiksa penuh.
     fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, flags=re.DOTALL)
@@ -50,6 +69,12 @@ def parse_reply(raw: str) -> dict[str, Any]:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise PlanError(f"balasan bukan JSON yang valid ({exc.msg})") from exc
+    return data
+
+
+def parse_reply(raw: str) -> dict[str, Any]:
+    """Ubah teks balasan LLM menjadi rencana yang sudah diperiksa."""
+    data = loads_json(raw)
     if not isinstance(data, dict):
         raise PlanError("balasan harus berupa objek JSON")
 
@@ -72,7 +97,6 @@ def parse_reply(raw: str) -> dict[str, Any]:
     if not isinstance(words, list) or not words:
         raise PlanError("'words' wajib berupa daftar kata yang tidak kosong")
     out_words = []
-    total = 0
     for wi, word in enumerate(words, 1):
         letters = word.get("letters") if isinstance(word, dict) else None
         if not isinstance(letters, list) or not letters:
@@ -87,16 +111,24 @@ def parse_reply(raw: str) -> dict[str, Any]:
                     "hold_ms": _int_in(item.get("hold_ms"), *HOLD_MS, "hold_ms"),
                 }
             )
-        total += len(items)
-        out_words.append({"text": "".join(i["letter"] for i in items), "letters": items})
+        # Jeda setelah kata ini diatur LLM per kata; kata terakhir tidak punya jeda.
+        last = wi == len(words)
+        pause = 0 if last else _int_in(word.get("pause_ms"), *PAUSE_MS, f"kata ke-{wi} pause_ms")
+        out_words.append({"text": "".join(i["letter"] for i in items), "letters": items, "pause_ms": pause})
+    corrected = _text(data, "corrected")
+    spelled = _spell(corrected, out_words)
+    total = sum(len(w["letters"]) for w in spelled)
     if total > MAX_LETTERS:
         raise PlanError(f"terlalu panjang: {total} huruf, maksimal {MAX_LETTERS}")
 
+    llm = [w["text"] for w in out_words]
+    backend = [w["text"] for w in spelled]
     return {
         "action": "generate_video",
         "response": response,
-        "corrected": _text(data, "corrected"),
-        "words": out_words,
-        "pause_ms": _int_in(data.get("pause_ms"), *PAUSE_MS, "pause_ms"),
+        "corrected": corrected,
+        "words": spelled,
+        # Untuk penelitian: akurasi ejaan LLM dibanding ejaan backend yang dipakai video.
+        "spelling": {"match": llm == backend, "llm": llm, "backend": backend},
         "transition_ms": _int_in(data.get("transition_ms"), *TRANSITION_MS, "transition_ms"),
     }
