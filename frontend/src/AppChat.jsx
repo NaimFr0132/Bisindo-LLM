@@ -1,12 +1,27 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import SettingsModal, { EMPTY_SETTINGS, loadLlmSettings, STORAGE_KEY } from './components/SettingsModal.jsx';
+import AboutModal from './components/AboutModal.jsx';
+import GradientASCII from './components/reactbits/GradientASCII.jsx';
+import LiquidChrome from './components/reactbits/LiquidChrome.jsx';
+import ShinyText from './components/reactbits/ShinyText.jsx';
+import SpotlightCard from './components/reactbits/SpotlightCard.jsx';
+import TechText from './components/reactbits/TechText.jsx';
+import ThoughtLine from './components/reactbits/ThoughtLine.jsx';
 import './chat.css';
 
 const EXAMPLES = [
-  'Buatkan video hallo selamat datang',
-  'Apa itu BISINDO?',
-  'Buatkan video SAYA',
+  { label: 'Buat video', text: 'Buatkan video hallo selamat datang' },
+  { label: 'Bahasa isyarat', text: 'Apa itu BISINDO?' },
+  { label: 'Teman inklusi', text: 'Bagaimana cara berkomunikasi dengan teman Tuli?' },
 ];
+
+const MAX_MESSAGE_WORDS = 50; // samakan dengan MAX_MESSAGE_WORDS di backend/services/plan.py
+
+// ShinyText menggambar di canvas, jadi butuh warna jadi, bukan var(--ink).
+const TITLE_COLORS = { light: ['#141413', '#256ABF'], dark: ['#F0EEE6', '#74ABE2'] };
+
+const isPhone = () => window.matchMedia('(max-width: 700px)').matches; // sama dengan batas di chat.css
+const SWIPE_PX = 60;
 
 const THEME_KEY = 'isyara_theme';
 
@@ -47,6 +62,34 @@ function localMessage(role, content) {
   return { id: `local-${Date.now()}-${Math.random()}`, role, content, created_at: new Date().toISOString() };
 }
 
+/** Ikon tema tujuan: bulan saat terang, matahari saat gelap. */
+function ThemeIcon({ theme }) {
+  return (
+    <svg
+      key={theme}
+      className="theme-icon"
+      viewBox="0 0 24 24"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {theme === 'dark' ? (
+        <>
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+        </>
+      ) : (
+        <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
+      )}
+    </svg>
+  );
+}
+
 function VideoCard({ video }) {
   return (
     <div className="message-video">
@@ -74,15 +117,10 @@ export default function AppChat() {
   const [isProcessing, setIsProcessing] = useState(false);
   const [llmSettings, setLlmSettings] = useState(() => loadLlmSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isPhone());
+  const swipeStart = useRef(null);
   const [theme, setTheme] = useState(initialTheme);
-  // Status AI lokal server: undefined = sedang dicek, null = gagal dicek.
-  const [localLlm, setLocalLlm] = useState(undefined);
-
-  useEffect(() => {
-    getJson('/api/health')
-      .then((h) => setLocalLlm(h.local_llm || null))
-      .catch(() => setLocalLlm(null));
-  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -140,20 +178,40 @@ export default function AppChat() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key === 'Escape' && settingsOpen) setSettingsOpen(false);
+      if (e.key !== 'Escape') return;
+      setSettingsOpen(false);
+      setAboutOpen(false);
+      if (isPhone()) setSidebarOpen(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settingsOpen]);
+  }, []);
+
+  // Usap ke kanan membuka riwayat, ke kiri menutup. Gerakan vertikal (gulir) diabaikan.
+  const handleTouchStart = (e) => {
+    const skip = e.touches.length > 1 || e.target.closest('textarea, video, .modal-backdrop, .tech-text');
+    swipeStart.current = skip ? null : { x: e.touches[0].clientX, y: e.touches[0].clientY };
+  };
+
+  const handleTouchEnd = (e) => {
+    const start = swipeStart.current;
+    swipeStart.current = null;
+    if (!start) return;
+    const dx = e.changedTouches[0].clientX - start.x;
+    const dy = e.changedTouches[0].clientY - start.y;
+    if (Math.abs(dx) > SWIPE_PX && Math.abs(dx) > 2 * Math.abs(dy)) setSidebarOpen(dx > 0);
+  };
 
   const startNewConversation = () => {
     if (isProcessing) return;
+    if (isPhone()) setSidebarOpen(false);
     setMessages([]);
     setConversationId(null);
   };
 
   const openConversation = async (id) => {
     if (isProcessing) return;
+    if (isPhone()) setSidebarOpen(false);
     try {
       const conv = await getJson(`/api/conversations/${id}`);
       setMessages(conv.messages);
@@ -163,9 +221,30 @@ export default function AppChat() {
     }
   };
 
+  const wordCount = input.split(/\s+/).filter(Boolean).length;
+  const tooLong = wordCount > MAX_MESSAGE_WORDS;
+
+  const deleteConversation = async (conv) => {
+    if (isProcessing || !window.confirm(`Hapus percakapan "${conv.title}"? Tindakan ini tidak bisa dibatalkan.`)) return;
+    try {
+      await getJson(`/api/conversations/${conv.id}`, { method: 'DELETE' });
+      if (conv.id === conversationId) {
+        setMessages([]);
+        setConversationId(null);
+      }
+    } catch (err) {
+      setMessages((prev) => [...prev, localMessage('notice', err.message)]);
+    }
+    refreshConversations();
+  };
+
   const handleSend = async () => {
     const text = input.trim();
-    if (!text || isProcessing) return;
+    if (!text || tooLong || isProcessing) return;
+    if (!llmSettings.apiKey) {
+      setSettingsOpen(true); // pesan tetap di kolom ketik
+      return;
+    }
 
     setInput('');
     const pending = localMessage('user', text);
@@ -226,8 +305,13 @@ export default function AppChat() {
   };
 
   return (
-    <div className="app-chat">
-      <aside className="chat-sidebar">
+    <div
+      className={`app-chat ${sidebarOpen ? '' : 'app-chat--closed'}`}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
+      {sidebarOpen && <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />}
+      <aside id="riwayat" className="chat-sidebar" aria-label="Riwayat percakapan" inert={!sidebarOpen}>
         <div className="sidebar-head">
           <h2>Riwayat</h2>
           <button type="button" className="sidebar-new" onClick={startNewConversation} disabled={isProcessing}>
@@ -239,14 +323,27 @@ export default function AppChat() {
             <p className="sidebar-empty">Belum ada percakapan</p>
           ) : (
             conversations.map((conv) => (
-              <button
-                key={conv.id}
-                type="button"
-                className={`sidebar-item ${conversationId === conv.id ? 'active' : ''}`}
-                onClick={() => openConversation(conv.id)}
-              >
-                {conv.title}
-              </button>
+              <div key={conv.id} className="sidebar-row">
+                <button
+                  type="button"
+                  className={`sidebar-item ${conversationId === conv.id ? 'active' : ''}`}
+                  onClick={() => openConversation(conv.id)}
+                >
+                  {conv.title}
+                </button>
+                <button
+                  type="button"
+                  className="sidebar-delete"
+                  onClick={() => deleteConversation(conv)}
+                  disabled={isProcessing}
+                  aria-label={`Hapus percakapan ${conv.title}`}
+                  title="Hapus percakapan"
+                >
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5" />
+                  </svg>
+                </button>
+              </div>
             ))
           )}
         </div>
@@ -254,44 +351,97 @@ export default function AppChat() {
 
       <header className="chat-header">
         <div className="chat-brand">
-          <b>ISYARA</b>
+          <button
+            type="button"
+            className="settings-btn icon-btn"
+            onClick={() => setSidebarOpen((open) => !open)}
+            aria-expanded={sidebarOpen}
+            aria-controls="riwayat"
+            aria-label={sidebarOpen ? 'Tutup riwayat' : 'Buka riwayat'}
+            title={sidebarOpen ? 'Tutup riwayat' : 'Buka riwayat'}
+          >
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d={sidebarOpen ? 'M9 4v16M16 9l-3 3 3 3' : 'M9 4v16M13 9l3 3-3 3'} />
+            </svg>
+          </button>
+          <TechText
+            className="brand-text"
+            text="ISYARA"
+            fontWeight={400}
+            fontSize={28}
+            letterSpacing={0.04}
+            accentColor={theme === 'light' ? '#256ABF' : '#4A90D9'}
+            align="left"
+            dashLength={2}
+            dashGap={1}
+            strokeWidth={1}
+            specks={8}
+            labels={false}
+          />
           <span className="chat-subtitle">Studio Bahasa Isyarat BISINDO</span>
         </div>
         <div className="chat-actions">
+          <button type="button" className="settings-btn" onClick={() => setAboutOpen(true)}>
+            Tentang
+          </button>
           <button
             type="button"
-            className="settings-btn"
+            className="settings-btn icon-btn"
             onClick={toggleTheme}
-            aria-pressed={theme === 'dark'}
+            aria-label={theme === 'dark' ? 'Mode terang' : 'Mode gelap'}
+            title={theme === 'dark' ? 'Mode terang' : 'Mode gelap'}
           >
-            {theme === 'dark' ? 'Mode terang' : 'Mode gelap'}
+            <ThemeIcon theme={theme} />
           </button>
           <button
             type="button"
             className="settings-btn"
             onClick={() => setSettingsOpen(true)}
-            aria-label="Buka pengaturan lanjutan (API key untuk penelitian)"
           >
-            Pengaturan lanjutan
+            Pengaturan
           </button>
         </div>
       </header>
 
+      <div className={`chat-background chat-background--${theme} ${messages.length ? 'chat-background--quiet' : ''}`} aria-hidden="true">
+        {theme === 'light' ? (
+          <LiquidChrome lightMode maxDevicePixelRatio={1} />
+        ) : (
+          <GradientASCII shape="rise" scale={0.75} flow={0} speed={0} cellSize={14} dpr={1} />
+        )}
+      </div>
+
       <div className="chat-messages">
         {messages.length === 0 && (
           <div className="chat-welcome">
-            <h1>Mulai percakapan, lalu minta videonya.</h1>
+            <h1>
+              <ShinyText
+                text="Ketik kata, lihat ejaan isyaratnya."
+                color={TITLE_COLORS[theme][0]}
+                shineColor={TITLE_COLORS[theme][1]}
+                trigger="view"
+              />
+            </h1>
             <p>
-              ISYARA menjawab pertanyaan biasa dan membuat video bahasa isyarat saat Anda
-              memintanya. Langsung ketik pesan. API key hanya diperlukan untuk penelitian, lewat
-              Pengaturan lanjutan.
+              ISYARA membuat video fingerspelling BISINDO (maksimal 10 kata per video) dan menjawab
+              pertanyaan seputar bahasa isyarat dan teman-teman inklusi. Isi API key
+              lewat Pengaturan sebelum mulai.
             </p>
             <ul className="chat-examples">
               {EXAMPLES.map((example) => (
-                <li key={example}>
-                  <button type="button" onClick={() => setInput(example)}>
-                    {example}
-                  </button>
+                <li key={example.text}>
+                  <SpotlightCard
+                    className="example-card"
+                    theme={theme}
+                    spotlightColor="#74ABE2"
+                    intensity={0.4}
+                  >
+                    <button type="button" onClick={() => setInput(example.text)}>
+                      <span className="example-label">{example.label}</span>
+                      {example.text}
+                    </button>
+                  </SpotlightCard>
                 </li>
               ))}
             </ul>
@@ -302,6 +452,15 @@ export default function AppChat() {
           <article key={msg.id} className={roleClass(msg.role)}>
             <div className="message-role">{roleLabel(msg.role)}</div>
             <div className="message-content">
+              {msg.log?.finished_at && (
+                <ThoughtLine
+                  working={false}
+                  elapsed={(new Date(msg.log.finished_at) - new Date(msg.log.started_at)) / 1000}
+                  doneLabel="Berpikir selama"
+                  fontSize={13}
+                  collapsible={false}
+                />
+              )}
               <div className="message-text">{msg.content}</div>
               {msg.video && <VideoCard video={msg.video} />}
               <time className="message-time" dateTime={msg.created_at}>
@@ -318,11 +477,15 @@ export default function AppChat() {
           <article className="message message--assistant">
             <div className="message-role">ISYARA</div>
             <div className="message-content">
-              <div className="typing" role="status" aria-label="ISYARA sedang menyiapkan balasan">
-                <span />
-                <span />
-                <span />
-              </div>
+              {/* color wajib diisi: dengan currentColor, kilau teksnya menjadi transparan. */}
+              <ThoughtLine
+                label="Sedang berpikir…"
+                doneLabel="Berpikir selama"
+                color="var(--ink)"
+                glyphColor="var(--action)"
+                fontSize={15}
+                collapsible={false}
+              />
             </div>
           </article>
         )}
@@ -336,7 +499,7 @@ export default function AppChat() {
             <textarea
               id="chat-input"
               className="chat-input"
-              placeholder="Tulis pesan, misalnya: buatkan video hallo selamat datang"
+              placeholder="Tulis pesan"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
@@ -344,24 +507,21 @@ export default function AppChat() {
               maxLength={2000}
               disabled={isProcessing}
               aria-label="Tulis pesan"
+              aria-describedby="word-count"
+              aria-invalid={tooLong}
             />
+            <span id="word-count" className={`word-count ${tooLong ? 'word-count--over' : ''}`}>
+              {wordCount}/{MAX_MESSAGE_WORDS} kata
+            </span>
             <button
               type="button"
               className="chat-send"
               onClick={handleSend}
-              disabled={isProcessing || !input.trim()}
+              disabled={isProcessing || !input.trim() || tooLong}
             >
               {isProcessing ? 'Memproses' : 'Kirim'}
             </button>
           </div>
-          {!llmSettings.apiKey && (
-            <p className="chat-composer-note">
-              {localLlm === undefined && 'Memeriksa AI lokal'}
-              {localLlm === null && 'Status AI tidak diketahui'}
-              {localLlm?.ready && `Memakai AI lokal ISYARA (${localLlm.model})`}
-              {localLlm && !localLlm.ready && `AI lokal belum siap. ${localLlm.detail}`}
-            </p>
-          )}
         </div>
       </div>
 
@@ -372,6 +532,7 @@ export default function AppChat() {
         onClear={clearSettings}
         onClose={() => setSettingsOpen(false)}
       />
+      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </div>
   );
 }

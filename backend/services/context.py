@@ -20,9 +20,8 @@ def tokens(text: str) -> int:
     return len(text) // 4
 
 
-def budget(api_key: str) -> int:
-    total = config.API_CONTEXT_TOKENS if (api_key or "").strip() else config.LOCAL_NUM_CTX
-    return total - OUTPUT_RESERVE - tokens(SYSTEM_PROMPT)
+def budget() -> int:
+    return config.API_CONTEXT_TOKENS - OUTPUT_RESERVE - tokens(SYSTEM_PROMPT)
 
 
 def _entry(msg: dict[str, Any]) -> Optional[dict[str, str]]:

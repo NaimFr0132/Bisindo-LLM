@@ -14,8 +14,8 @@ Video berisi **fingerspelling**: kata dieja huruf demi huruf (A–Z) dengan tang
 berdasarkan pose dari dataset foto BISINDO. Dataset tidak berisi isyarat kata utuh,
 jadi ISYARA tidak mengenali kata sebagai satu isyarat.
 
-Sebuah LLM berperan sebagai orkestrator: ia membaca maksud pesan (buat video, ngobrol, atau
-perbaiki huruf), menormalkan teks (typo, angka, tanda baca, kata perintah), dan menentukan semua waktunya:
+Sebuah LLM berperan sebagai orkestrator: ia membaca maksud pesan (buat video, ngobrol dalam topik,
+perbaiki huruf, atau di luar topik), menormalkan teks (typo, angka, tanda baca, kata perintah), dan menentukan semua waktunya:
 lama tiap huruf, jeda tiap kata, dan transisi. Pemecahan teks menjadi huruf dilakukan backend,
 supaya ejaan di video selalu benar. Hasilnya divalidasi ketat sebelum dirender.
 
@@ -24,6 +24,9 @@ supaya ejaan di video selalu benar. Hasilnya divalidasi ketat sebelum dirender.
 - **Chat berbasis video.** Permintaan "buatkan video …" menghasilkan MP4 fingerspelling di chat.
 - **Pemutaran di tempat.** Video dan avatar 3D bisa diputar di browser tanpa unduh.
 - **Unduh MP4.** Hasil render disimpan di `storage/exports/`.
+- **Batas topik.** Chat hanya membahas bahasa isyarat, fenomena seputar teman-teman inklusi, dan
+  fingerspelling. Di luar itu LLM memilih aksi `out_of_scope` dan backend mengirim teks penolakan tetap.
+- **Batas kata.** Maksimal 50 kata per pesan, serta 10 kata dan 60 huruf per video (`backend/services/plan.py`).
 - **Riwayat percakapan.** Video lama bisa dibuka lagi tanpa render ulang.
 - **Pilihan penyedia LLM.** OpenAI, Gemini, Groq, DeepSeek, Anthropic, atau OpenRouter.
   Uji koneksi lewat tombol **Uji API** di Pengaturan.
@@ -54,7 +57,7 @@ Contoh video yang sudah dirender ada di `apps/renderer/public/` (mis. `halo_sign
 
 ```text
 Browser (React, AppChat.jsx)
-   │  POST /api/chat  (tanpa key: AI lokal Qwen via Ollama; dengan key: dikirim ke satu penyedia, tidak disimpan)
+   │  POST /api/chat  (API key dikirim ke satu penyedia, tidak disimpan di server)
    ▼
 FastAPI (backend/)
    ├─ chat.py       panggilan LLM + SYSTEM_PROMPT orkestrator
@@ -88,7 +91,7 @@ Data mengalir dari atas ke bawah.
 
 | # | Layer | Berkas | Tugas |
 |---|-------|--------|-------|
-| 1 | UI chat | `frontend/src/AppChat.jsx` | Mengirim pesan (dan API key kalau diisi di Pengaturan lanjutan), lalu menampilkan balasan dan kartu video. |
+| 1 | UI chat | `frontend/src/AppChat.jsx` | Mengirim pesan beserta API key dari Pengaturan, lalu menampilkan balasan dan kartu video. |
 | 2 | API | `backend/api/routes.py` | Menerima `POST /api/chat` dan meneruskannya ke `services/assistant.py`. |
 | 3 | LLM (orkestrator) | `backend/services/chat.py` | Semua keputusan bahasa dan waktu (rinciannya di bawah). |
 | 4 | Validator | `backend/services/plan.py` | Memeriksa JSON dari LLM: aksi dikenal, huruf A–Z, rentang durasi, `pause_ms` di tiap kata, jumlah kata, dan maksimal 60 huruf. Rencana yang salah ditolak, bukan ditebak. Huruf untuk video dipecah dari `corrected`, dan ejaan versi LLM dicatat di log (`spelling`) untuk penelitian. |
@@ -110,7 +113,7 @@ Data mengalir dari atas ke bawah.
 
    Hasilnya: `corrected: "halo selamat datang dua kali"`.
 3. **Mengeja kata menjadi huruf A–Z.** Ejaan ini **tidak** dipakai untuk video. Backend
-   memecah `corrected` sendiri, karena model kecil sering melewatkan huruf (Qwen 4B pernah
+   memecah `corrected` sendiri, karena model kecil sering melewatkan huruf (pernah
    mengeja "selamat" sebagai `SELAT`). Ejaan LLM dibandingkan dengan ejaan backend dan dicatat
    di log `plan.spelling` (`match`, `llm`, `backend`), sebagai data akurasi ejaan antarmodel.
 4. **Menentukan waktu.**
@@ -145,20 +148,6 @@ npm --prefix apps/renderer install
 `backend/requirements.txt` berisi dependensi inti (FastAPI, Uvicorn, httpx, Pydantic, NumPy).
 MediaPipe, OpenCV, dan tqdm hanya dibutuhkan untuk belajar pose baru (`learn_letters.py`).
 
-### AI lokal (default, untuk admin server)
-
-Pengguna tanpa API key dilayani **Qwen3.5 4B** yang berjalan di server lewat Ollama. Pasang
-sekali di mesin server:
-
-```powershell
-# 1. Pasang Ollama dari https://ollama.com/download, lalu unduh modelnya (±3 GB)
-ollama pull qwen3.5:4b
-# 2. Pastikan Ollama berjalan (biasanya otomatis setelah dipasang), lalu cek:
-#    http://127.0.0.1:8000/api/health  ->  "local_llm": {"ready": true, ...}
-```
-
-Butuh GPU minimal sekitar 6 GB. Tanpa GPU, model tetap jalan di CPU tetapi jauh lebih lambat.
-
 ### Dataset foto (opsional)
 
 Dataset tidak disertakan di repo karena ukurannya ±1,4 GB. Dataset hanya diperlukan untuk
@@ -182,12 +171,10 @@ ISYARA tidak memakai file `.env`. Pengaturan ada di tiga tempat:
 
 | Variabel | Default | Fungsi |
 |---|---|---|
-| `ISYARA_LOCAL_URL` | `http://127.0.0.1:11434` | Alamat Ollama |
-| `ISYARA_LOCAL_MODEL` | `qwen3.5:4b` | Model AI lokal |
-| `ISYARA_RESEARCH_MODE` | kosong | Isi `1` agar Base URL kustom dari Pengaturan lanjutan dipakai. Di mode publik (default) Base URL kustom diabaikan supaya server tidak bisa dipakai mengakses alamat sembarang. |
+| `ISYARA_RESEARCH_MODE` | kosong | Isi `1` agar Base URL kustom dari Pengaturan dipakai. Di mode publik (default) Base URL kustom diabaikan supaya server tidak bisa dipakai mengakses alamat sembarang. |
 
-**2. Pengaturan lanjutan di browser (API key LLM, untuk penelitian).**
-Tanpa API key, ISYARA memakai AI lokal. Untuk memakai penyedia lain, buka **Pengaturan lanjutan**, pilih penyedia, isi model dan API key, lalu tekan **Uji API**. Key disimpan
+**2. Pengaturan di browser (API key LLM, wajib).**
+ISYARA butuh API key untuk menjawab. Buka **Pengaturan**, pilih penyedia, isi model dan API key, lalu tekan **Uji API**. Key disimpan
 di `localStorage` browser sampai dihapus. Key hanya dikirim ke penyedia yang dipilih.
 
 Model default per penyedia (bisa diganti di Pengaturan):
@@ -305,6 +292,7 @@ yang memakai endpoint Messages sendiri.
 | `POST /api/validate-key` | uji koneksi LLM tanpa membuat percakapan |
 | `GET /api/conversations` | daftar percakapan (Riwayat) |
 | `GET /api/conversations/{id}` | isi satu percakapan beserta log dan video |
+| `DELETE /api/conversations/{id}` | hapus percakapan milik browser ini (file MP4 tetap ada) |
 | `GET /api/health` | status bundle dan huruf yang tersedia |
 | `WS /ws/keypoints` | stream keypoint untuk studio lama |
 
@@ -319,7 +307,6 @@ Endpoint studio lama: `POST /api/plan`, `POST /api/export-video`, `POST /api/com
 | **Uji API** gagal | Key salah, model tidak tersedia di penyedia itu, atau kuota habis. Periksa key dan model. |
 | Video tangan A, G, atau W terlihat aneh | Dataset tidak punya foto yang sepenuhnya menghadap depan untuk huruf itu. Jalankan `pelajari huruf A G W` atau `learn_letters.py`. |
 | Varian tangan terbalik (kiri dan kanan tertukar) | Foto `flip*` (cermin) sudah tidak dipelajari. Kalau masih ada huruf yang terbalik, tulis di chat "huruf X terbalik, perbaiki": varian itu ditolak dan dicari ulang. |
-| AI lokal menolak membuat video: "'transition_ms' harus bilangan bulat" | **Masalah terbuka.** Qwen3.5 4B sering tidak menulis `transition_ms`, bahkan setelah prompt diperjelas. Validasi sengaja tetap ketat karena kepatuhan format juga dinilai dalam penelitian. Kandidat perbaikan: structured output Ollama (skema JSON), atau model lebih besar. Sementara itu, pakai API key di Pengaturan lanjutan untuk membuat video. |
 | Render lama atau gagal | Hanya satu render berjalan dalam satu waktu. Tunggu render sebelumnya selesai. |
 | `learn_letters.py` error `ModuleNotFoundError` | Dependensi MediaPipe/OpenCV belum terpasang. Jalankan `py -3.11 -m pip install mediapipe opencv-python tqdm`. |
 | CLI `make_video.py` error encoding di Windows | Sudah ditangani (`PYTHONUTF8=1`). Jika tetap muncul, jalankan dari terminal yang mendukung UTF-8. |
@@ -337,7 +324,6 @@ Rencana dari `alur.txt` dan status sejauh ini:
 - [x] Aplikasi web: chat, riwayat, kartu video, pengaturan API
 - [ ] Eksperimen dan evaluasi: perbandingan akurasi urutan huruf, ketepatan pemetaan, keberhasilan render, waktu proses
 
-- [ ] AI lokal (Qwen3.5 4B) sering lupa `transition_ms`, sehingga permintaan video ditolak (lihat Troubleshooting)
 - [ ] Perbaikan pose huruf A, G, dan W dari dataset (masih ada varian yang tidak menghadap depan)
 - [ ] Angka dan tanda baca (saat ini ditulis sebagai kata atau dibuang)
 - [ ] Isyarat kata utuh (di luar cakupan fingerspelling saat ini)
@@ -345,4 +331,5 @@ Rencana dari `alur.txt` dan status sejauh ini:
 ## License
 
 Proyek ini dilisensikan di bawah [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0). Hanya untuk penggunaan nonkomersial. Lihat [LICENSE](LICENSE).
+Komponen di `frontend/src/components/reactbits/` berasal dari [React Bits](https://reactbits.dev/) (MIT + Commons Clause, lihat `LICENSE.md` di folder itu).
 Dataset BISINDO mengikuti lisensinya sendiri dan tidak disertakan di repo.

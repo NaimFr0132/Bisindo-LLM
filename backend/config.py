@@ -57,10 +57,6 @@ if str(SIGNLLM_SCRIPTS) not in sys.path:
 INTERPOLATE_MODULE = "02_interpolate_hand_sequence"
 LEARN_MODULE = "learn_letters"
 
-# AI lokal default (Ollama) untuk pengguna tanpa API key. Diubah lewat env tanpa menyentuh kode.
-LOCAL_LLM_URL = os.environ.get("ISYARA_LOCAL_URL", "http://127.0.0.1:11434")
-LOCAL_LLM_MODEL = os.environ.get("ISYARA_LOCAL_MODEL", "qwen3.5:4b")
-LOCAL_NUM_CTX = 8192  # GPU 6 GB; Ollama memotong diam-diam di atas num_ctx
 API_CONTEXT_TOKENS = 100_000  # anggaran konteks penyedia API
 MAX_SESSIONS = 20  # percakapan per client (browser)
 

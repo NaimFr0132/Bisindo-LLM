@@ -83,6 +83,15 @@ def append(conv_id: Optional[str], title: str, messages: list[dict[str, Any]], c
         return conv["id"]
 
 
+def delete(conv_id: str, client_id: str) -> bool:
+    """Hapus percakapan milik client_id. False kalau tidak ada atau milik client lain."""
+    with _lock:
+        if get(conv_id, client_id) is None:
+            return False
+        _path(conv_id).unlink()
+        return True
+
+
 def set_summary(conv_id: str, summary: str, upto: int) -> None:
     """Ringkasan pesan [0:upto]; pesan sesudahnya dikirim utuh ke LLM."""
     with _lock:

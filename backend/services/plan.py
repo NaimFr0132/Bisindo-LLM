@@ -10,10 +10,16 @@ import re
 from typing import Any
 
 MAX_LETTERS = 60
+MAX_WORDS = 10  # per video
+MAX_MESSAGE_WORDS = 50  # per pesan chat; samakan dengan MAX_MESSAGE_WORDS di AppChat.jsx
 HOLD_MS = (200, 3000)
 PAUSE_MS = (0, 3000)
 TRANSITION_MS = (100, 1500)
-ACTIONS = ("chat", "generate_video", "learn_letters")
+ACTIONS = ("chat", "generate_video", "learn_letters", "out_of_scope")
+OUT_OF_SCOPE_REPLY = (
+    "Maaf, ISYARA hanya membahas bahasa isyarat, fenomena seputar teman-teman inklusi, dan fingerspelling BISINDO. "
+    "Silakan tanyakan hal seputar itu atau minta video ejaan sebuah kata."
+)
 DEFAULT_HOLD_MS = 600  # sama dengan "biasanya 600" di prompt, untuk huruf yang tidak dieja LLM
 
 
@@ -81,6 +87,8 @@ def parse_reply(raw: str) -> dict[str, Any]:
     action = data.get("action")
     if action not in ACTIONS:
         raise PlanError(f"'action' harus salah satu dari {', '.join(ACTIONS)}, didapat {action!r}")
+    if action == "out_of_scope":  # teks tetap: jawaban LLM di luar topik tidak pernah sampai ke pengguna
+        return {"action": action, "response": OUT_OF_SCOPE_REPLY}
     response = _text(data, "response")
 
     if action == "chat":
@@ -96,6 +104,8 @@ def parse_reply(raw: str) -> dict[str, Any]:
     words = data.get("words")
     if not isinstance(words, list) or not words:
         raise PlanError("'words' wajib berupa daftar kata yang tidak kosong")
+    if len(words) > MAX_WORDS:
+        raise PlanError(f"terlalu panjang: {len(words)} kata, maksimal {MAX_WORDS} kata per video")
     out_words = []
     for wi, word in enumerate(words, 1):
         letters = word.get("letters") if isinstance(word, dict) else None

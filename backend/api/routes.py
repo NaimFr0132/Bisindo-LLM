@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import re
+from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 
 from api.schemas import ChatRequest, CompileVideoRequest, ExportVideoRequest, PlanRequest, SessionSaveRequest, ValidateKeyRequest
 from config import ROOT_JSX
-from services import chat as chat_service, conversations, exporter, planner
+from services import conversations, exporter, planner
 from services.assistant import handle_message
 from services.chat import ask_llm
 from services.keypoints import TWO_HAND_LETTERS, available_letters
@@ -25,10 +26,16 @@ def client_id(x_isyara_client: str = Header(...)) -> str:
     return x_isyara_client
 
 
+def _require_key(api_key: Optional[str]) -> str:
+    key = (api_key or "").strip()
+    if not key:
+        raise HTTPException(status_code=400, detail="API key belum diisi. Buka Pengaturan untuk mengisinya.")
+    return key
+
+
 @router.get("/health")
 async def health():
     return {
-        "local_llm": await chat_service.local_status(),
         "status": "ok",
         "letters": available_letters(),
         "two_hand_letters": sorted(TWO_HAND_LETTERS),
@@ -39,7 +46,7 @@ async def health():
 @router.post("/plan")
 async def plan_gesture(req: PlanRequest):
     """Rencana gestur dari LLM. Gagal = error ke pengguna, tanpa rencana pengganti."""
-    key = (req.api_key or "").strip()  # kosong = AI lokal
+    key = _require_key(req.api_key)
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="Teks tidak boleh kosong")
     try:
@@ -53,7 +60,7 @@ async def plan_gesture(req: PlanRequest):
 @router.post("/chat")
 async def chat(req: ChatRequest, client: str = Depends(client_id)):
     """Satu pesan chat: dijawab, atau dibuatkan video, lalu disimpan ke percakapan beserta log."""
-    key = (req.api_key or "").strip()  # kosong = AI lokal
+    key = _require_key(req.api_key)
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong")
     return await handle_message(
@@ -85,6 +92,13 @@ def get_conversation(conv_id: str, client: str = Depends(client_id)):
     if conv is None:
         raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan")
     return conv
+
+
+@router.delete("/conversations/{conv_id}")
+def delete_conversation(conv_id: str, client: str = Depends(client_id)):
+    if not conversations.delete(conv_id, client):
+        raise HTTPException(status_code=404, detail="Percakapan tidak ditemukan")
+    return {"ok": True}
 
 
 @router.post("/export-video")

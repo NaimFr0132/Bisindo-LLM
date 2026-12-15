@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import config  # noqa: E402
 from services import assistant, chat, context, conversations, exporter, keypoints, planner  # noqa: E402
-from services.plan import PlanError, parse_reply  # noqa: E402
+from services.plan import OUT_OF_SCOPE_REPLY, PlanError, parse_reply  # noqa: E402
 
 
 A = "a" * 32
@@ -47,7 +47,7 @@ def hand(facing_front, side):
 
 class PlanTest(unittest.TestCase):
     def test_letters_come_from_corrected_text_and_llm_spelling_is_logged(self):
-        # Qwen 4B sungguhan mengeja "selamat" sebagai SELAT; video harus tetap SELAMAT.
+        # Model kecil pernah mengeja "selamat" sebagai SELAT; video harus tetap SELAMAT.
         raw = reply([[("S", 600), ("E", 600), ("L", 600), ("A", 600), ("T", 600)], [("P", 800)]],
                     corrected="Selamat, pagi!")
         plan = parse_reply(raw)
@@ -94,6 +94,17 @@ class PlanTest(unittest.TestCase):
         for raw in bad:
             with self.subTest(raw=raw[:60]), self.assertRaises(PlanError):
                 parse_reply(raw)
+
+    def test_word_limit(self):
+        word = [("A", 600)]
+        self.assertEqual(len(parse_reply(reply([word] * 10))["words"]), 10)
+        with self.assertRaisesRegex(PlanError, "maksimal 10"):
+            parse_reply(reply([word] * 11))
+
+    def test_out_of_scope_uses_fixed_refusal(self):
+        plan = parse_reply(json.dumps({"action": "out_of_scope", "response": "Ibu kota Prancis adalah Paris"}))
+        self.assertEqual(plan, {"action": "out_of_scope", "response": OUT_OF_SCOPE_REPLY})
+        self.assertEqual(parse_reply('{"action": "out_of_scope"}'), plan)  # response tidak wajib
 
 
 class FramesTest(unittest.TestCase):
@@ -172,55 +183,19 @@ class MemoryTest(unittest.TestCase):
         self.assertEqual([v["source"] for v in left], ["side"])
 
 
-class LocalLlmTest(unittest.IsolatedAsyncioTestCase):
-    """Tanpa API key: Qwen di Ollama server (endpoint native supaya num_ctx terkirim)."""
+def fake_post(calls, exc=None):
+    async def post(self, url, **kw):
+        calls.append({"url": url, "json": kw.get("json")})
+        if exc:
+            raise exc
+        return httpx.Response(200, json={"choices": [{"message": {"content": "{}"}}]}, request=httpx.Request("POST", url))
+    return post
 
-    @staticmethod
-    def fake_post(calls, status=200, body=None, exc=None):
-        async def post(self, url, **kw):
-            calls.append({"url": url, "json": kw.get("json"), "timeout": self.timeout.read})
-            if exc:
-                raise exc
-            return httpx.Response(status, json=body if body is not None else {"message": {"content": "{}"}},
-                                  request=httpx.Request("POST", url))
-        return post
 
-    async def test_local_payload(self):
-        calls = []
-        with mock.patch("httpx.AsyncClient.post", self.fake_post(calls)):
-            result = await chat.ask_llm("halo", "")
-        self.assertEqual(result, ("{}", "lokal", "qwen3.5:4b"))
-        [c] = calls
-        self.assertEqual(c["url"], "http://127.0.0.1:11434/api/chat")
-        body = c["json"]
-        self.assertEqual(body["model"], "qwen3.5:4b")
-        self.assertIs(body["stream"], False)
-        self.assertEqual(body["format"], "json")
-        self.assertIs(body["think"], False)
-        self.assertEqual(body["options"]["num_ctx"], 8192)
-        self.assertEqual(c["timeout"], 180)  # muat model pertama kali bisa > 60 detik
-
-    async def test_local_unreachable_message(self):
-        err = httpx.ConnectError("refused", request=httpx.Request("POST", "http://x"))
-        with mock.patch("httpx.AsyncClient.post", self.fake_post([], exc=err)), \
-                self.assertRaisesRegex(RuntimeError, "AI lokal belum aktif di server"):
-            await chat.ask_llm("halo", "  ")
-
-    async def test_local_model_missing_message(self):
-        post = self.fake_post([], status=404, body={"error": "model 'qwen3.5:4b' not found"})
-        with mock.patch("httpx.AsyncClient.post", post), \
-                self.assertRaisesRegex(RuntimeError, "ollama pull qwen3.5:4b"):
-            await chat.ask_llm("halo", "")
-
-    async def test_local_timeout_message(self):
-        err = httpx.ReadTimeout("", request=httpx.Request("POST", "http://x"))
-        with mock.patch("httpx.AsyncClient.post", self.fake_post([], exc=err)), \
-                self.assertRaisesRegex(RuntimeError, "AI lokal terlalu lama merespons"):
-            await chat.ask_llm("halo", "")
-
+class BaseUrlTest(unittest.IsolatedAsyncioTestCase):
     async def _host_for(self, research):
         calls = []
-        post = self.fake_post(calls, exc=RuntimeError("stop"))
+        post = fake_post(calls, exc=RuntimeError("stop"))
         with mock.patch.object(config, "RESEARCH_MODE", research, create=True), \
                 mock.patch("httpx.AsyncClient.post", post), self.assertRaises(RuntimeError):
             await chat.ask_llm("halo", "sk-proj-x", "openai", "http://169.254.169.254/x")
@@ -239,43 +214,27 @@ class RoutesTest(unittest.IsolatedAsyncioTestCase):
         from app import app
         return TestClient(app)
 
-    def test_chat_without_key_reaches_assistant(self):
+    def test_chat_without_key_is_rejected_before_saving(self):
+        from api import routes
+        handle = mock.AsyncMock()
+        with mock.patch.object(routes, "handle_message", handle):
+            for body in ({"message": "halo"}, {"message": "halo", "api_key": "  "}):
+                resp = self.client().post("/api/chat", json=body, headers={"X-Isyara-Client": A})
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("API key belum diisi", resp.json()["detail"])
+        handle.assert_not_awaited()
+
+    def test_message_word_limit(self):
         from api import routes
         handle = mock.AsyncMock(return_value={"conversation_id": "x", "messages": []})
         with mock.patch.object(routes, "handle_message", handle):
-            resp = self.client().post("/api/chat", json={"message": "halo"}, headers={"X-Isyara-Client": A})
-        self.assertEqual(resp.status_code, 200)
-        self.assertEqual(handle.await_args.args[2], "")  # api_key kosong = AI lokal
-
-    def test_health_reports_local_llm(self):
-        status = {"ready": False, "model": "qwen3.5:4b",
-                  "detail": "AI lokal belum aktif di server. Admin perlu menjalankan Ollama."}
-        with mock.patch.object(chat, "local_status", mock.AsyncMock(return_value=status), create=True):
-            body = self.client().get("/api/health").json()
-        self.assertIs(body["local_llm"]["ready"], False)
-        self.assertIn("letters", body)  # field lama tetap ada
-
-    async def test_local_status_matches_model_tag(self):
-        async def get(self, url, **kw):
-            return httpx.Response(200, json={"models": [{"name": "qwen3.5:4b"}]}, request=httpx.Request("GET", url))
-        with mock.patch("httpx.AsyncClient.get", get):
-            status = await chat.local_status()
-        self.assertEqual(status, {"ready": True, "model": "qwen3.5:4b", "detail": ""})
-
-    async def test_local_status_survives_non_json_reply(self):
-        async def get(self, url, **kw):
-            return httpx.Response(200, text="<html>bukan ollama</html>", request=httpx.Request("GET", url))
-        with mock.patch("httpx.AsyncClient.get", get):
-            status = await chat.local_status()
-        self.assertIs(status["ready"], False)
-
-    async def test_local_status_when_ollama_down(self):
-        async def get(self, url, **kw):
-            raise httpx.ConnectError("refused", request=httpx.Request("GET", url))
-        with mock.patch("httpx.AsyncClient.get", get):
-            status = await chat.local_status()
-        self.assertIs(status["ready"], False)
-        self.assertIn("AI lokal belum aktif", status["detail"])
+            send = lambda n: self.client().post(  # noqa: E731
+                "/api/chat", json={"message": "kata " * n, "api_key": "k"}, headers={"X-Isyara-Client": A})
+            self.assertEqual(send(50).status_code, 200)
+            resp = send(51)
+        self.assertEqual(resp.status_code, 422)
+        self.assertEqual(resp.json()["detail"][0]["msg"], "Pesan maksimal 50 kata, sekarang 51 kata")
+        self.assertEqual(handle.await_count, 1)
 
 
 class ProviderTest(unittest.IsolatedAsyncioTestCase):
@@ -363,8 +322,22 @@ class OwnershipTest(unittest.TestCase):
         self.assertNotEqual(other, conv_id)
         self.assertEqual(len(conversations.get(conv_id, A)["messages"]), 1)
 
+    def test_delete_only_own_conversation(self):
+        from fastapi.testclient import TestClient
+        from app import app
+        conv_id, kept = self.new(A), self.new(A)
+        remove = lambda cid, who: TestClient(app).delete(  # noqa: E731
+            f"/api/conversations/{cid}", headers={"X-Isyara-Client": who}).status_code
+        self.assertEqual(remove(conv_id, B), 404)
+        self.assertIsNotNone(conversations.get(conv_id, A))
+        self.assertEqual(remove(conv_id, A), 200)
+        self.assertEqual([c["id"] for c in conversations.list_all(A)], [kept])
+        self.assertEqual(remove(conv_id, A), 404)
+        self.assertEqual(remove("bukan-id", A), 404)
+
     def test_twenty_one_sessions_keep_newest_twenty(self):
-        first = self.new(A, "pertama")
+        with mock.patch.object(conversations, "now", return_value="2026-12-10T00:00:00"):
+            first = self.new(A, "pertama")
         for i in range(20):
             with mock.patch.object(conversations, "now", return_value=f"2026-12-11T00:00:{i:02d}"):
                 self.new(A, f"s{i}")
@@ -476,8 +449,8 @@ class ContextTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_ask_llm_sends_history(self):
         calls = []
-        with mock.patch("httpx.AsyncClient.post", LocalLlmTest.fake_post(calls)):
-            await chat.ask_llm("x", "", history=[{"role": "user", "content": "a"}])
+        with mock.patch("httpx.AsyncClient.post", fake_post(calls)):
+            await chat.ask_llm("x", "k", history=[{"role": "user", "content": "a"}])
         msgs = calls[0]["json"]["messages"]
         self.assertEqual(msgs[1], {"role": "user", "content": "a"})
         self.assertEqual(msgs[-1], {"role": "user", "content": "x"})
@@ -731,6 +704,11 @@ class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(msg["role"], "notice")
         self.assertEqual(msg["log"]["status"], "invalid_plan")
         self.assertIn('"1"', msg["log"]["raw_llm"])
+
+    async def test_out_of_scope_reply_is_fixed_text(self):
+        out = await self.run_message(json.dumps({"action": "out_of_scope", "response": "Paris"}))
+        msg = out["messages"][1]
+        self.assertEqual((msg["role"], msg["content"], msg["log"]["status"]), ("assistant", OUT_OF_SCOPE_REPLY, "ok"))
 
     async def test_weak_letter_is_relearned_before_render(self):
         async def fake_render(frames, uid):

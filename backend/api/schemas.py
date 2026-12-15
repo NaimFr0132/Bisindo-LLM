@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from pydantic_core import PydanticCustomError
+
+from services.plan import MAX_MESSAGE_WORDS
 
 
 class PlanRequest(BaseModel):
@@ -23,6 +26,15 @@ class ChatRequest(BaseModel):
     provider: str = "auto"
     base_url: Optional[str] = None
     model: Optional[str] = None
+
+    @field_validator("message")
+    @classmethod
+    def _word_limit(cls, value: str) -> str:
+        count = len(value.split())
+        if count > MAX_MESSAGE_WORDS:
+            # PydanticCustomError, bukan ValueError: pesannya tampil di chat tanpa awalan "Value error,".
+            raise PydanticCustomError("word_limit", f"Pesan maksimal {MAX_MESSAGE_WORDS} kata, sekarang {count} kata")
+        return value
 
 
 class ValidateKeyRequest(BaseModel):

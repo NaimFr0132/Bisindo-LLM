@@ -130,7 +130,7 @@ async def handle_message(
             return parse_summary(raw_summary)
 
         conv = conversations.get(conv_id, client_id)
-        history, info = await context.build(conv, text, context.budget(api_key), summarize)
+        history, info = await context.build(conv, text, context.budget(), summarize)
         if "summary_upto" in info:
             conversations.set_summary(conv_id, info["summary"], info["summary_upto"])
         log.update(info)
@@ -149,7 +149,7 @@ async def handle_message(
             content = reply["response"]
     except PlanError as exc:
         role, log["status"], log["error"] = "notice", "invalid_plan", str(exc)
-        content = f"Balasan LLM tidak sesuai format, permintaan dibatalkan: {exc}"
+        content = f"Permintaan dibatalkan, rencana dari AI ditolak: {exc}"
     except Exception as exc:  # noqa: BLE001 - semua kegagalan dilaporkan ke chat & log
         stage = "llm_error" if log["raw_llm"] is None else "pipeline_error"
         role, log["status"], log["error"] = "notice", stage, str(exc)
