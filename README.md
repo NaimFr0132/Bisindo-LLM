@@ -218,6 +218,19 @@ npm run build
 # buka http://127.0.0.1:8000/
 ```
 
+### Menjalankan dengan Docker
+
+Tidak perlu memasang Python atau Node.js, cukup Docker Desktop:
+
+```powershell
+docker compose up --build    # perhatikan: --build, dua tanda hubung
+# buka http://127.0.0.1:8000/
+```
+
+Folder `storage/` dan dataset foto dipakai langsung dari folder proyek, jadi riwayat dan video sama
+dengan mode biasa. Matikan `npm run backend` dulu karena keduanya memakai port 8000.
+Owner admin dibuat dengan `docker compose exec isyara python3 backend/admin_cli.py create-owner`.
+
 ### Contoh pesan
 
 | Pesan | Hasil |

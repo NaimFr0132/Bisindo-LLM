@@ -257,7 +257,7 @@ body,
 }
 
 .chat-subtitle {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -367,7 +367,7 @@ body,
 }
 
 .message-role {
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -415,7 +415,7 @@ body,
 
 .message-time {
   font-family: var(--mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--ink-soft);
 }
 
@@ -464,7 +464,7 @@ body,
 
 .video-facts {
   font-family: var(--mono);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
   color: var(--ink-soft);
 }
 
@@ -982,5 +982,75 @@ body,
     inset: 0;
     z-index: 99;
     background: rgba(15, 12, 8, 0.55);
+  }
+}
+
+.edit-trigger, .message-edit button {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  background: transparent;
+  color: var(--ink-soft);
+  border: 0;
+  padding: .45rem .75rem;
+  border-radius: var(--r-control);
+  cursor: pointer;
+  font: 500 .85rem var(--sans, sans-serif);
+}
+.edit-trigger:hover, .message-edit button:hover { background: var(--paper-raised); color: var(--ink); }
+.message-edit textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  background: var(--paper-raised);
+  color: var(--ink);
+  font: inherit;
+  border: 1px solid var(--action);
+  border-radius: var(--r-control);
+  padding: .8rem;
+}
+.message-edit > div:last-child { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.message-edit small { margin-right: auto; color: var(--ink-soft); }
+.message-edit button[type=submit] { background: var(--action); color: white; }
+.message-edit button:disabled { opacity: .55; cursor: default; }
+.message-edit [role=alert] { color: var(--danger); }
+
+/* Layar sentuh: target ketuk minimal 44px dan teks yang terbaca tanpa perbesaran. */
+@media (max-width: 700px), (pointer: coarse) {
+  .app-chat button,
+  .video-download,
+  .chat-input,
+  .modal input,
+  .modal select {
+    min-height: 2.75rem;
+  }
+
+  .icon-btn,
+  .sidebar-delete {
+    min-width: 2.75rem;
+  }
+
+  .video-download {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .settings-btn,
+  .sidebar-new,
+  .sidebar-item,
+  .chat-send,
+  .video-download,
+  .edit-trigger,
+  .message-edit button,
+  .modal-actions button {
+    font-size: 0.875rem;
+  }
+
+  /* Di bawah 16px, Safari iPhone memperbesar halaman saat kolom diketuk. */
+  .chat-input,
+  .message-edit textarea,
+  .modal input,
+  .modal select {
+    font-size: 1rem;
   }
 }

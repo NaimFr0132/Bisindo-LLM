@@ -20,7 +20,7 @@ import { LANDMARK_COUNT, PARENTS, WRIST, MIDDLE_MCP, INDEX_MCP, PINKY_MCP } from
 const UP = new THREE.Vector3(0, 1, 0);
 
 /** Huruf yang datanya dua tangan. Sama dengan TWO_HAND_LETTERS di pipeline Python. */
-export const TWO_HAND_LETTERS = new Set('ABDFGHKMNPQSTWXY'.split(''));
+export const TWO_HAND_LETTERS = new Set('ABDEFGHKMNPQSTWXY'.split(''));
 
 /** Ubah satu keypoint MediaPipe ke Vector3 ruang Three.js (belum dinormalisasi). */
 function toVec(kp) {

@@ -1,0 +1,26 @@
+.git
+.superpowers
+.claude
+docs
+**/node_modules
+**/dist
+**/__pycache__
+**/.env
+**/.env.*
+*.docx
+alur.txt
+
+# Data pengguna dan dataset dipasang lewat volume, jangan masuk image.
+storage
+apps/renderer/public/bisindo
+
+# Hasil render, preview, dan sumber Blender
+apps/renderer/public/multi
+apps/renderer/public/*.mp4
+apps/renderer/public/*.png
+apps/renderer/public/keypoints_*.json
+engines/signllm/videos
+frontend/*.png
+frontend/*.mp4
+frontend/.frames
+assets/hand3d/source

@@ -20,6 +20,8 @@ class PlanRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     """Satu pesan chat. conversation_id kosong = percakapan baru."""
+    edit_message_id: Optional[str] = None
+    reply_id: Optional[str] = None
     message: str = Field(min_length=1, max_length=2000)
     conversation_id: Optional[str] = None
     api_key: Optional[str] = None

@@ -63,9 +63,15 @@ async def chat(req: ChatRequest, client: str = Depends(client_id)):
     key = _require_key(req.api_key)
     if not req.message.strip():
         raise HTTPException(status_code=400, detail="Pesan tidak boleh kosong")
-    return await handle_message(
-        req.conversation_id, req.message.strip(), key, req.provider, req.base_url, req.model, client
-    )
+    if req.edit_message_id is not None and not (req.conversation_id and req.reply_id):
+        raise HTTPException(400, "Percakapan dan balasan diperlukan untuk edit")
+    try:
+        return await handle_message(
+            req.conversation_id, req.message.strip(), key, req.provider, req.base_url, req.model, client,
+            req.edit_message_id, req.reply_id,
+        )
+    except conversations.EditConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/validate-key")

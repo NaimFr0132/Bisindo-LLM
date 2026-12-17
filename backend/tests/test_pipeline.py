@@ -298,6 +298,13 @@ class ExporterTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(out["video_path"].endswith(".mp4"))
         self.assertNotEqual(exporter.make_uid("HAI"), exporter.make_uid("HAI"))
 
+    async def test_render_3d_uses_software_gl_only_on_linux(self):
+        for platform, gl in (("linux", "--gl=swangle"), ("win32", "--gl=angle")):
+            render = mock.AsyncMock()
+            with mock.patch.object(exporter.sys, "platform", platform), mock.patch.object(exporter, "_remotion", render):
+                await exporter.render_3d([], "uid")
+            self.assertIn(gl, render.call_args.args)
+
 
 class OwnershipTest(unittest.TestCase):
     def setUp(self):
@@ -733,6 +740,59 @@ class ConversationFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Hasil belajar", fixed)
         self.assertNotIn("tetap memakai", fixed)
         self.assertIn("huruf H tetap memakai", still)
+
+    def test_photo_landmarks_and_transitions(self):
+        letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        clean, frames, meta = keypoints.build_frames_from_text(letters, 1, 5)
+        self.assertEqual(clean, letters)
+        self.assertEqual(len(frames), 26 + 25 * 5)
+        self.assertEqual(keypoints.TWO_HAND_LETTERS, set("ABDEFGHKMNPQSTWXY"))
+        bundle = keypoints.get_bundle()
+        for frame in frames:
+            letter = frame["letter"]
+            variant = next(v for v in bundle["letters"][letter]["variants"]
+                           if v["source"] == frame["photo"])
+            self.assertEqual(frame["photo"], meta[letters.index(letter)]["source"])
+            expected = 2 if letter in keypoints.TWO_HAND_LETTERS else 1
+            self.assertEqual(sum(frame[k] is not None for k in ("right_hand", "left_hand")), expected)
+            for hand in variant["hands"]:
+                key = hand["handedness"].lower() + "_hand"
+                if frame[key] is not None:
+                    self.assertEqual(frame[key], keypoints._interp._valid_hand(hand["keypoints"]).tolist())
+        self.assertEqual(frames[3]["release"], 1)
+
+    async def test_edit_video_preserves_later_messages_and_rolls_back_on_failure(self):
+        user = conversations.message("user", "buat video hai")
+        video = conversations.message("assistant", "hai", video={"word": "HAI"})
+        later = [conversations.message("user", "terima kasih"), conversations.message("assistant", "ya")]
+        cid = conversations.append(None, user["content"], [user, video] + later, A)
+        conversations.set_summary(cid, "hai", 2)
+
+        async def edit(client):
+            return await assistant.handle_message(cid, "buat video aku", "k", "openai", "", "",
+                                                  client, user["id"], video["id"])
+
+        with self.assertRaises(conversations.EditConflict):
+            await edit(B)
+        plan = reply([[("A", 600), ("K", 600), ("U", 600)]])
+        with mock.patch.object(assistant, "ask_llm", new=mock.AsyncMock(return_value=(plan, "openai", "m"))) as llm:
+            with mock.patch.object(assistant, "render_3d", side_effect=RuntimeError("gagal")):
+                self.assertIn("error", await edit(A))
+                self.assertEqual(conversations.get(cid, A)["messages"], [user, video] + later)
+            with mock.patch.object(assistant, "render_3d", new=mock.AsyncMock(return_value=Path(self.tmp.name) / "aku.mp4")) as render:
+                await edit(A)
+                self.assertEqual(llm.await_args.args[0], "buat video aku")
+                self.assertEqual(llm.await_args.kwargs["history"], [])
+                self.assertEqual({f["letter"] for f in render.await_args.args[0]}, set("AKU"))
+        conv = conversations.get(cid, A)
+        self.assertNotIn("summary", conv)
+        self.assertEqual(conv["title"], "buat video aku")
+        self.assertEqual(conv["messages"][2:], later)
+        self.assertEqual(conv["messages"][0]["id"], user["id"])
+        self.assertIn("edited_at", conv["messages"][0])
+        self.assertEqual(conv["messages"][1]["video"]["word"], "AKU")
+        with self.assertRaises(conversations.EditConflict):
+            await edit(A)
 
     async def test_video_message_is_saved_with_log_and_reloaded(self):
         async def fake_render(frames, uid):

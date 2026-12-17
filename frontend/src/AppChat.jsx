@@ -114,6 +114,7 @@ export default function AppChat() {
   const [conversations, setConversations] = useState([]);
   const [conversationId, setConversationId] = useState(null);
   const [input, setInput] = useState('');
+  const [editing, setEditing] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [llmSettings, setLlmSettings] = useState(() => loadLlmSettings());
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -163,6 +164,7 @@ export default function AppChat() {
   };
 
   const messagesEndRef = useRef(null);
+  const editedRow = useRef(null);
 
   const refreshConversations = useCallback(() => {
     getJson('/api/conversations')
@@ -173,6 +175,12 @@ export default function AppChat() {
   useEffect(refreshConversations, [refreshConversations]);
 
   useEffect(() => {
+    if (editing) return;
+    if (editedRow.current) {
+      editedRow.current.scrollIntoView({ block: 'nearest' });
+      editedRow.current = null;
+      return;
+    }
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isProcessing]);
 
@@ -205,6 +213,7 @@ export default function AppChat() {
   const startNewConversation = () => {
     if (isProcessing) return;
     if (isPhone()) setSidebarOpen(false);
+    setEditing(null);
     setMessages([]);
     setConversationId(null);
   };
@@ -214,6 +223,7 @@ export default function AppChat() {
     if (isPhone()) setSidebarOpen(false);
     try {
       const conv = await getJson(`/api/conversations/${id}`);
+      setEditing(null);
       setMessages(conv.messages);
       setConversationId(conv.id);
     } catch (err) {
@@ -229,6 +239,7 @@ export default function AppChat() {
     try {
       await getJson(`/api/conversations/${conv.id}`, { method: 'DELETE' });
       if (conv.id === conversationId) {
+        setEditing(null);
         setMessages([]);
         setConversationId(null);
       }
@@ -239,16 +250,18 @@ export default function AppChat() {
   };
 
   const handleSend = async () => {
-    const text = input.trim();
-    if (!text || tooLong || isProcessing) return;
+    const text = (editing ? editing.text : input).trim();
+    if (!text || text.split(/\s+/).length > MAX_MESSAGE_WORDS || isProcessing) return;
     if (!llmSettings.apiKey) {
       setSettingsOpen(true); // pesan tetap di kolom ketik
       return;
     }
 
-    setInput('');
     const pending = localMessage('user', text);
-    setMessages((prev) => [...prev, pending]);
+    if (!editing) {
+      setInput('');
+      setMessages((prev) => [...prev, pending]);
+    }
 
     setIsProcessing(true);
     try {
@@ -257,6 +270,8 @@ export default function AppChat() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: text,
+          edit_message_id: editing?.id,
+          reply_id: editing?.replyId,
           conversation_id: conversationId,
           api_key: llmSettings.apiKey,
           provider: llmSettings.provider || 'auto',
@@ -264,12 +279,23 @@ export default function AppChat() {
           model: llmSettings.model || '',
         }),
       });
-      // Ganti pesan sementara dengan versi yang tersimpan di backend.
-      setMessages((prev) => [...prev.filter((m) => m.id !== pending.id), ...data.messages]);
+      if (data.error) throw new Error(data.error);
+      if (editing) {
+        editedRow.current = document.getElementById('message-' + editing.id);
+        setMessages((prev) => prev.map((m) => {
+          if (m.id === editing.id) return data.messages[0];
+          if (m.id === editing.replyId) return data.messages[1];
+          return m;
+        }));
+        setEditing(null);
+      } else {
+        setMessages((prev) => [...prev.filter((m) => m.id !== pending.id), ...data.messages]);
+      }
       setConversationId(data.conversation_id);
       refreshConversations();
     } catch (err) {
-      setMessages((prev) => [...prev, localMessage('notice', err.message)]);
+      if (editing) setEditing({ ...editing, error: err.message });
+      else setMessages((prev) => [...prev, localMessage('notice', err.message)]);
     } finally {
       setIsProcessing(false);
     }
@@ -448,8 +474,8 @@ export default function AppChat() {
           </div>
         )}
 
-        {messages.map((msg) => (
-          <article key={msg.id} className={roleClass(msg.role)}>
+        {messages.map((msg, index) => (
+          <article key={msg.id} id={'message-' + msg.id} className={roleClass(msg.role)}>
             <div className="message-role">{roleLabel(msg.role)}</div>
             <div className="message-content">
               {msg.log?.finished_at && (
@@ -461,19 +487,46 @@ export default function AppChat() {
                   collapsible={false}
                 />
               )}
-              <div className="message-text">{msg.content}</div>
+              {editing?.id === msg.id ? (
+                <form className="message-edit" onSubmit={(e) => { e.preventDefault(); handleSend(); }}>
+                  <textarea autoFocus aria-label="Edit pesan" rows={4} maxLength={2000}
+                    value={editing.text} disabled={isProcessing}
+                    onKeyDown={(e) => { if (!isProcessing && e.key === 'Escape') setEditing(null); }}
+                    onChange={(e) => setEditing({ ...editing, text: e.target.value, error: '' })} />
+                  {editing.error && <div role="alert">{editing.error}</div>}
+                  <div>
+                    <small>{editing.text.split(/\s+/).filter(Boolean).length}/{MAX_MESSAGE_WORDS} kata</small>
+                    <button type="button" disabled={isProcessing} onClick={() => setEditing(null)}>Batal</button>
+                    <button type="submit" disabled={isProcessing || !editing.text.trim()
+                      || editing.text.trim() === msg.content || editing.text.trim().split(/\s+/).length > MAX_MESSAGE_WORDS}>
+                      {isProcessing ? 'Memproses…' : messages[index + 1]?.video ? 'Simpan & buat ulang video' : 'Simpan & kirim ulang'}
+                    </button>
+                  </div>
+                </form>
+              ) : <div className="message-text">{msg.content}</div>}
               {msg.video && <VideoCard video={msg.video} />}
               <time className="message-time" dateTime={msg.created_at}>
                 {new Date(msg.created_at).toLocaleTimeString('id-ID', {
                   hour: '2-digit',
                   minute: '2-digit',
                 })}
+                {msg.edited_at && ' · Diedit'}
+                {msg.role === 'user' && !msg.id.startsWith('local-') && !editing
+                  && ['assistant', 'notice'].includes(messages[index + 1]?.role)
+                  && !messages[index + 1].id.startsWith('local-') && (
+                  <button type="button" className="edit-trigger" disabled={isProcessing}
+                    onClick={() => setEditing({ id: msg.id, text: msg.content, replyId: messages[index + 1].id })}>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                      <path d="M4 16 16 4a3 3 0 0 1 4 4L8 20l-5 1zM14 6l4 4" />
+                    </svg> Edit
+                  </button>
+                )}
               </time>
             </div>
           </article>
         ))}
 
-        {isProcessing && (
+        {isProcessing && !editing && (
           <article className="message message--assistant">
             <div className="message-role">ISYARA</div>
             <div className="message-content">
@@ -505,7 +558,7 @@ export default function AppChat() {
               onKeyDown={handleKeyDown}
               rows={1}
               maxLength={2000}
-              disabled={isProcessing}
+              disabled={isProcessing || !!editing}
               aria-label="Tulis pesan"
               aria-describedby="word-count"
               aria-invalid={tooLong}
@@ -517,7 +570,7 @@ export default function AppChat() {
               type="button"
               className="chat-send"
               onClick={handleSend}
-              disabled={isProcessing || !input.trim() || tooLong}
+              disabled={isProcessing || !!editing || !input.trim() || tooLong}
             >
               {isProcessing ? 'Memproses' : 'Kirim'}
             </button>

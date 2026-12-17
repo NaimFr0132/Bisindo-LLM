@@ -83,6 +83,36 @@ def append(conv_id: Optional[str], title: str, messages: list[dict[str, Any]], c
         return conv["id"]
 
 
+class EditConflict(Exception):
+    pass
+
+
+def edit_target(conv_id, client_id, message_id, reply_id):
+    conv = get(conv_id, client_id)
+    messages = conv["messages"] if conv else []
+    for index, (user, reply) in enumerate(zip(messages, messages[1:])):
+        if (user["id"] == message_id and user["role"] == "user"
+                and reply["id"] == reply_id and reply["role"] in ("assistant", "notice")
+                and reply.get("reply_to", message_id) == message_id):
+            return conv, index
+    raise EditConflict("Pesan sudah berubah atau tidak tersedia. Buka kembali percakapan.")
+
+
+def replace_exchange(original, index, user, reply, client_id):
+    with _lock:
+        old = original["messages"]
+        conv, _ = edit_target(original["id"], client_id, user["id"], old[index + 1]["id"])
+        if conv["messages"][:index + 2] != old[:index + 2]:
+            raise EditConflict("Riwayat berubah. Buka kembali percakapan.")
+        conv["messages"][index:index + 2] = [user, reply]
+        if index == 0:
+            conv["title"] = user["content"][:60]
+        conv.pop("summary", None)
+        conv.pop("summary_upto", None)
+        conv["updated_at"] = now()
+        _write(conv)
+
+
 def delete(conv_id: str, client_id: str) -> bool:
     """Hapus percakapan milik client_id. False kalau tidak ada atau milik client lain."""
     with _lock:

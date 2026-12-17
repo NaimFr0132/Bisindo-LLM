@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 import config
 from services import context, conversations
-from services.chat import ask_llm
+from services.chat import SYSTEM_PROMPT, ask_llm
 from services.exporter import make_uid, render_3d, video_path
 from services.keypoints import FPS, build_frames_from_plan, get_bundle
 from services.plan import PlanError, loads_json, parse_reply
@@ -27,7 +27,7 @@ FULL_FACING = 10.0
 
 
 def _weak_letters(meta: list[dict[str, Any]]) -> list[str]:
-    return sorted({m["letter"] for m in meta if m["facing_score"] < FULL_FACING})
+    return sorted({m["letter"] for m in meta if not m.get("reference") and m["facing_score"] < FULL_FACING})
 
 
 async def _make_video(reply: dict[str, Any], log: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -108,9 +108,22 @@ async def handle_message(
     base_url: Optional[str],
     model: Optional[str],
     client_id: str,
+    edit_message_id: Optional[str] = None,
+    reply_id: Optional[str] = None,
 ) -> dict[str, Any]:
-    user_msg = conversations.message("user", text)
-    conv_id = conversations.append(conversation_id, text, [user_msg], client_id)
+    editing = edit_message_id is not None
+    regenerate = False
+    if editing:
+        conv_id = conversation_id
+        original, index = conversations.edit_target(conv_id, client_id, edit_message_id, reply_id)
+        messages = original["messages"]
+        regenerate = bool(messages[index + 1].get("video"))
+        user_msg = dict(messages[index], content=text, edited_at=conversations.now())
+        conv = {"messages": messages[:index] + [user_msg]}
+    else:
+        user_msg = conversations.message("user", text)
+        conv_id = conversations.append(conversation_id, text, [user_msg], client_id)
+        conv = conversations.get(conv_id, client_id)
 
     log: dict[str, Any] = {
         "original_text": text,
@@ -129,17 +142,24 @@ async def handle_message(
             raw_summary, _, _ = await ask_llm(lines, api_key, provider, base_url, model, system=SUMMARY_PROMPT)
             return parse_summary(raw_summary)
 
-        conv = conversations.get(conv_id, client_id)
         history, info = await context.build(conv, text, context.budget(), summarize)
-        if "summary_upto" in info:
+        if not editing and "summary_upto" in info:
             conversations.set_summary(conv_id, info["summary"], info["summary_upto"])
         log.update(info)
+        system = SYSTEM_PROMPT
+        if regenerate:
+            system += (
+                "\nPengguna memilih buat ulang video. Pesan terakhir berisi permintaan video terbaru, "
+                "meski hanya berupa teks untuk dieja. Gunakan hanya teks terbaru sebagai isi video."
+            )
         raw, log["provider"], log["model"] = await ask_llm(
-            text, api_key, provider, base_url, model, history=history
+            text, api_key, provider, base_url, model, system=system, history=history
         )
         log["raw_llm"] = raw
         reply = parse_reply(raw)
         log["plan"] = reply
+        if regenerate and reply["action"] != "generate_video":
+            raise PlanError("Gunakan perintah buat video beserta teks terbaru.")
         if reply["action"] == "generate_video":
             content, video = await _make_video(reply, log)
         elif reply["action"] == "learn_letters":
@@ -159,6 +179,11 @@ async def handle_message(
     extra = {"log": log}
     if video:
         extra["video"] = video
-    reply_msg = conversations.message(role, content, **extra)
-    conversations.append(conv_id, text, [reply_msg], client_id)
+    reply_msg = conversations.message(role, content, reply_to=user_msg["id"], **extra)
+    if editing:
+        if role == "notice":
+            return {"conversation_id": conv_id, "error": content, "messages": []}
+        conversations.replace_exchange(original, index, user_msg, reply_msg, client_id)
+    else:
+        conversations.append(conv_id, text, [reply_msg], client_id)
     return {"conversation_id": conv_id, "messages": [user_msg, reply_msg]}

@@ -1,0 +1,14 @@
+services:
+  isyara:
+    build: .
+    init: true # membereskan proses Chrome sisa render
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - ISYARA_RESEARCH_MODE
+      - TZ=Asia/Jakarta # riwayat dicatat dengan jam lokal
+    volumes:
+      # Riwayat, video, akun admin, dan memori pose tetap di folder proyek.
+      - ./storage:/app/storage
+      # Dataset foto opsional, hanya untuk belajar pose.
+      - ./apps/renderer/public/bisindo:/app/apps/renderer/public/bisindo:ro

@@ -2,7 +2,7 @@
 BISINDO Pose Interpolation - real MediaPipe hand landmarks (21 pts/hand)
 Produces Remotion-ready JSON.
 
-Two-hand letters (A,B,D,F,G,H,K,M,N,P,Q,S,T,W,X,Y) emit both right_hand
+Two-hand letters (A,B,D,E,F,G,H,K,M,N,P,Q,S,T,W,X,Y) emit both right_hand
 and left_hand in every frame. Single-hand letters emit only the detected hand;
 the missing hand is null. All hands always have exactly 21 points (never partial).
 """
@@ -14,7 +14,7 @@ from pathlib import Path
 NUM_LM = 21
 
 # Letters that require BOTH hands to be extracted and rendered
-TWO_HAND_LETTERS = set('ABDFGHKMNPQSTWXY')
+TWO_HAND_LETTERS = set('ABDEFGHKMNPQSTWXY')
 
 
 def _valid_hand(arr):
@@ -129,6 +129,13 @@ def load_letter_from_bundle(bundle, letter, prefer='Right'):
         return None
 
     needs_two = letter in TWO_HAND_LETTERS
+    # Pemilihan yang sama untuk render dan penolakan varian saat belajar.
+    # Setelah foto acuan ditolak, apply_memory mengeluarkannya dari variants.
+    reference = entry.get('reference')
+    if reference:
+        preferred = next((v for v in entry.get('variants', []) if v.get('source') == reference), None)
+        if preferred:
+            entry = {'variants': [preferred]}
 
     if needs_two:
         # First pass: best-facing single variant with both hands (max keeps the first on ties)
@@ -265,7 +272,7 @@ def _render_hand(cur_prep, nxt_prep, t, breath=1.0):
     return denormalize_hand(blend, anchor, scale).tolist()
 
 
-def build_sequence(letters_data, hold_frames=18, transition_frames=14, mode='smooth'):
+def build_sequence(letters_data, hold_frames=18, transition_frames=14, mode='smooth', photo_poses=False):
     """
     letters_data: list of dicts {letter, right (np.array|None), left (np.array|None), source,
                   hold_frames (optional: overrides the default for that letter)}
@@ -278,6 +285,25 @@ def build_sequence(letters_data, hold_frames=18, transition_frames=14, mode='smo
     Every non-null hand always has exactly 21 points.
     Two-hand letters emit both; single-hand letters emit only the present one.
     """
+    if photo_poses:
+        # Satu pose utuh tiap frame. Hindari meratakan jari atau menukar posisi
+        # dua tangan saat menghubungkan dua foto dengan arah berlawanan.
+        frames = []
+        poses = [{
+            'right_hand': ld['right'].tolist() if ld['right'] is not None else None,
+            'left_hand': ld['left'].tolist() if ld['left'] is not None else None,
+            'letter': ld['letter'], 'photo': ld.get('source', ''),
+        } for ld in letters_data]
+        for i, pose in enumerate(poses):
+            for _ in range(max(1, int(letters_data[i].get('hold_frames', hold_frames)))):
+                frames.append(dict(pose, phase='hold'))
+            if i + 1 < len(poses):
+                for f in range(transition_frames):
+                    t = (f + 1) / (transition_frames + 1)
+                    release = ease(1 - abs(2 * t - 1), mode)
+                    frames.append(dict(poses[i + int(t >= .5)], phase='transition', release=release))
+        return frames
+
     # Pre-normalize
     prepped = []
     for ld in letters_data:

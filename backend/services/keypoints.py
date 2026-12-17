@@ -29,12 +29,18 @@ def load_memory() -> dict[str, Any]:
 
 
 def get_bundle() -> dict[str, Any]:
-    """Bundle dataset ditambah varian hasil belajar. Varian dipilih per skor hadap, jadi yang lebih baik menang."""
+    """Bundle dataset ditambah varian hasil belajar. Varian yang ditolak pengguna dikeluarkan sebelum pemilihan."""
     global _bundle_cache, _merged_cache
     if _bundle_cache is None:
         if not BUNDLE_PATH.exists():
             raise FileNotFoundError(f"Keypoint bundle tidak ditemukan: {BUNDLE_PATH}")
         _bundle_cache = json.loads(BUNDLE_PATH.read_text(encoding="utf-8"))
+        # Simpan acuan tetap walau instalasi baru tidak punya memori belajar.
+        photos = json.loads(BUNDLE_PATH.with_name("photo_landmarks.json").read_text(encoding="utf-8"))
+        for letter, entry in _bundle_cache["letters"].items():
+            entry["reference"] = _REFERENCE.get(letter)
+            if letter in photos:
+                entry["variants"].insert(0, photos[letter])
 
     mtime = MEMORY_PATH.stat().st_mtime if MEMORY_PATH.exists() else 0.0
     if _merged_cache is None or _merged_cache[0] != mtime:
@@ -44,6 +50,19 @@ def get_bundle() -> dict[str, Any]:
 
 def available_letters() -> list[str]:
     return sorted(get_bundle().get("letters", {}).keys())
+
+
+# Pose yang divalidasi terhadap foto, termasuk tangan samping dan punggung tangan.
+# Skor arah telapak bukan ukuran kebenaran isyarat.
+_REFERENCE = {
+    "A": "0.npy", "B": "0.npy", "C": "learned:augmented_image_12.jpg",
+    "D": "5.npy", "E": "original:E_Polos Gelap_Samsung_A53 5G.jpg", "F": "6.npy",
+    "G": "7.npy", "H": "original:H_Background Bebas_Oppo_A95.jpg", "I": "0.npy", "J": "0.npy",
+    "K": "learned:wall white (1).jpg", "L": "7.npy", "M": "learned:augmented_image_100.jpg",
+    "N": "6.npy", "O": "2.npy", "P": "5.npy", "Q": "1.npy",
+    "R": "5.npy", "S": "learned:augmented_image_0.jpg", "T": "learned:augmented_image_0.jpg",
+    "U": "4.npy", "V": "4.npy", "W": "4.npy", "X": "4.npy", "Y": "original:Y_baju_Iph_Iph15.jpg", "Z": "0.npy",
+}
 
 
 def _build(
@@ -80,6 +99,7 @@ def _build(
         hold_frames=default_hold,
         transition_frames=transition_frames,
         mode=mode,
+        photo_poses=True,
     )
     meta = [
         {
@@ -87,6 +107,7 @@ def _build(
             "has_right": h["right"] is not None,
             "has_left": h["left"] is not None,
             "source": h["source"],
+            "reference": h["source"] == _REFERENCE.get(h["letter"]),
             "hold_frames": h["hold_frames"],
             "facing_score": h["facing_score"],
         }

@@ -67,9 +67,10 @@ export const Isyara3D = ({ frames }) => {
     s.render();
   }, [frame, ready, frames]);
 
+  const release = frames[frame]?.release || 0;
   return (
     <AbsoluteFill style={{ backgroundColor: '#0a0a12' }}>
-      <canvas ref={canvasRef} width={width} height={height} style={{ width: '100%', height: '100%' }} />
+      <canvas ref={canvasRef} width={width} height={height} style={{ width: '100%', height: '100%', opacity: 1 - 0.55 * release ** 2 }} />
     </AbsoluteFill>
   );
 };

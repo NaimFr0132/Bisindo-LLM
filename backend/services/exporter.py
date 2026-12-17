@@ -54,7 +54,9 @@ async def _remotion(composition: str, props_data: dict[str, Any], uid: str, *ext
 
 async def render_3d(frames: list[dict[str, Any]], uid: str) -> Path:
     """Render avatar tangan 3D (komposisi Isyara3D) ke storage/exports/{uid}.mp4."""
-    return await _remotion("Isyara3D", {"frames": frames}, uid, f"--public-dir={HAND_MODEL_DIR}", "--gl=angle")
+    # Container Linux tidak punya GPU: pakai WebGL perangkat lunak.
+    gl = "swangle" if sys.platform == "linux" else "angle"
+    return await _remotion("Isyara3D", {"frames": frames}, uid, f"--public-dir={HAND_MODEL_DIR}", f"--gl={gl}")
 
 
 def make_uid(word: str) -> str:
