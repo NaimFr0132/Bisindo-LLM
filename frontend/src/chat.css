@@ -689,8 +689,9 @@ body,
   position: absolute;
   inset: 0;
   margin: auto;
-  width: 3.75rem;
-  height: auto;
+  width: 7rem;
+  height: 7rem;
+  filter: drop-shadow(0 0 4px #a6dcff) drop-shadow(0 0 14px #419cff80);
   pointer-events: none;
 }
 

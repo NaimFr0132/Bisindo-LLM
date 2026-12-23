@@ -1,6 +1,5 @@
 import React from 'react';
-import logo from '../assets/logo.png';
-import GradientASCII from './reactbits/GradientASCII.jsx';
+import logo from '../assets/nf-codex-perak.svg';
 
 export default function AboutModal({ open, onClose }) {
   if (!open) return null;
@@ -14,8 +13,7 @@ export default function AboutModal({ open, onClose }) {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="about-banner" aria-hidden="true">
-          <GradientASCII shape="eclipse" scale={1.3} flow={0} cellSize={10} dpr={1} />
-          <img className="about-logo" src={logo} alt="" width="144" height="112" />
+          <img className="about-logo" src={logo} alt="" width="112" height="112" />
         </div>
         <h3 id="about-title">Tentang ISYARA</h3>
         <p className="about-text">
